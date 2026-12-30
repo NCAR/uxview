@@ -37,3 +37,11 @@ def test_render_colorbar_differs_between_colormaps():
     plasma_image = render_colorbar("plasma", (0.0, 100.0), width_px=110, height_px=300)
 
     assert viridis_image.constBits().tobytes() != plasma_image.constBits().tobytes()
+
+
+def test_colorbar_extend_arrows_change_the_image():
+    plain = render_colorbar("viridis", (0.0, 10.0), 110, 300)
+    extended = render_colorbar("viridis", (0.0, 10.0), 110, 300, extend="both")
+
+    assert plain.size() == extended.size()
+    assert plain.constBits().tobytes() != extended.constBits().tobytes()

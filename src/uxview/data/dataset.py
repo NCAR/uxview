@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import uxarray as ux
 import xarray as xr
 
@@ -112,6 +113,24 @@ def _unlimited_dim(path: Path) -> str | None:
     with xr.open_dataset(path) as ds:
         unlimited = list(ds.encoding.get("unlimited_dims", ()))
     return str(unlimited[0]) if len(unlimited) == 1 else None
+
+
+def slice_value_range(
+    dataset: Dataset, variable: Variable, time_step: TimeStep
+) -> tuple[float, float]:
+    """The min and max of one variable over every cell at one time step,
+    ignoring missing values; (nan, nan) if every value is missing.
+
+    This is the fixed color-scale range: it does not depend on the view, so
+    pan and zoom never change it.
+    """
+    da = dataset.uxds[variable.name]
+    if variable.has_time_dimension:
+        da = da.isel({dataset.time_dim: time_step.index})
+    values = np.asarray(da.values, dtype=float)
+    if values.size == 0 or np.all(np.isnan(values)):
+        return (float("nan"), float("nan"))
+    return (float(np.nanmin(values)), float(np.nanmax(values)))
 
 
 def _detect_time_dim(uxds: ux.UxDataset) -> str | None:
