@@ -9,8 +9,14 @@ import xarray as xr
 
 from uxview.data.dataset import Dataset
 from uxview.data.models import Variable
-from uxview.render.models import RasterRequest
-from uxview.render.raster import full_extent, rasterize
+from uxview.render.models import RasterRequest, RenderMode
+from uxview.render.points import build_cell_centers, build_point_frame
+from uxview.render.raster import (
+    aggregate_and_shade,
+    build_geodataframe,
+    full_extent,
+    rasterize,
+)
 
 # A "representative" dataset per plan.md's Performance Requirements gate: large
 # enough that a naive per-face vector render would be noticeably slow, small
@@ -81,3 +87,134 @@ def test_rasterize_meets_performance_budget_on_representative_dataset(large_data
         f"rasterize() took {elapsed:.2f}s for a {_GRID_SIDE * _GRID_SIDE}-face "
         f"dataset, exceeding the {_PERFORMANCE_BUDGET_SECONDS}s budget"
     )
+
+
+# -- Point rendering mode (002): ~1M-cell benchmarks for SC-001..SC-003 --------
+#
+# Marked `slow` (excluded from the default run): building the grid alone takes
+# ~9 s. Run on the benchmark machine with `pytest -m slow ... -s`; the printed
+# numbers go in the PR description (constitution: Performance gate).
+
+_BIG_STEP_DEG = 0.25  # 1440 x 720 = 1,036,800 cells
+_BIG_PROJECTION = "PlateCarree"
+_BIG_WIDTH, _BIG_HEIGHT = 1000, 600
+
+
+def _timed(fn):
+    start = time.perf_counter()
+    value = fn()
+    return value, time.perf_counter() - start
+
+
+def _warm_point_jit() -> None:
+    import pandas as pd
+
+    tiny = pd.DataFrame({"x": [0.0, 1.0], "y": [0.0, 1.0], "v": [0.0, 1.0]})
+    aggregate_and_shade(tiny, RenderMode.POINTS, "v", "viridis", (0, 1), (0, 1), 4, 4)
+
+
+# A fixed global view in PlateCarree degrees. Computing the polygon full extent
+# inside a timed section would build the whole polygon table and pollute point
+# timings, so every benchmark draws at this constant extent instead.
+_BIG_VIEW = ((-180.0, 180.0), (-90.0, 90.0))
+
+
+def _shade(frame, mode, name):
+    x_range, y_range = _BIG_VIEW
+    return aggregate_and_shade(
+        frame, mode, name, "viridis", x_range, y_range, _BIG_WIDTH, _BIG_HEIGHT
+    )
+
+
+@pytest.fixture(scope="module")
+def million_cell_dataset():
+    from tests.data.grids import make_global_dataset
+
+    return make_global_dataset(_BIG_STEP_DEG)
+
+
+@pytest.mark.slow
+def test_switch_to_points_within_2s(million_cell_dataset):
+    """SC-001: switching an open plot to points redraws within 2 s at ~1M cells."""
+    ds_ = million_cell_dataset
+    v = ds_.variables[0]
+    step = ds_.time_steps[0]
+    _warm_point_jit()
+
+    def switch():
+        centers = build_cell_centers(ds_, _BIG_PROJECTION)
+        frame = build_point_frame(ds_, v, step, centers)
+        return _shade(frame, RenderMode.POINTS, "v")
+
+    _, elapsed = _timed(switch)
+    print(f"\nswitch to points: {elapsed:.3f} s")
+    assert elapsed <= 2.0
+
+
+@pytest.mark.slow
+def test_points_variable_change_at_most_half_polygon_time(million_cell_dataset):
+    """SC-002: with cached centers, a point-mode variable change takes at most
+    half the polygon-mode time for the same change."""
+    ds_ = million_cell_dataset
+    v, w = ds_.variables
+    step = ds_.time_steps[0]
+    _warm_point_jit()
+    build_geodataframe(ds_, v, step, _BIG_PROJECTION)  # warm uxarray's grid cache
+    centers = build_cell_centers(ds_, _BIG_PROJECTION)
+
+    _, polygon_time = _timed(
+        lambda: _shade(build_geodataframe(ds_, w, step, _BIG_PROJECTION),
+                       RenderMode.POLYGONS, "w")
+    )
+    _, point_time = _timed(
+        lambda: _shade(build_point_frame(ds_, w, step, centers), RenderMode.POINTS, "w")
+    )
+    print(f"\nvariable change: polygons {polygon_time:.3f} s, points {point_time:.3f} s")
+    assert point_time <= 0.5 * polygon_time
+
+
+@pytest.mark.slow
+def test_points_reaggregation_not_slower_than_polygons(million_cell_dataset):
+    """SC-003: zoom/pan re-aggregation in point mode is no slower than polygons."""
+    ds_ = million_cell_dataset
+    v = ds_.variables[0]
+    step = ds_.time_steps[0]
+    _warm_point_jit()
+    polygons = build_geodataframe(ds_, v, step, _BIG_PROJECTION)
+    points = build_point_frame(ds_, v, step, build_cell_centers(ds_, _BIG_PROJECTION))
+    _shade(polygons, RenderMode.POLYGONS, "v")  # warm the polygon JIT too
+
+    _, polygon_time = _timed(lambda: _shade(polygons, RenderMode.POLYGONS, "v"))
+    _, point_time = _timed(lambda: _shade(points, RenderMode.POINTS, "v"))
+    print(f"\nre-aggregate: polygons {polygon_time:.3f} s, points {point_time:.3f} s")
+    assert point_time <= polygon_time
+
+
+@pytest.mark.slow
+def test_switch_back_to_polygons_not_slower_than_baseline():
+    """SC-001, second half: switching back to polygons takes no longer than the
+    pre-feature first polygon draw (tests/data/polygon_baseline_timings.json,
+    written by tests/data/bench_render_modes.py), with a 20% noise margin.
+
+    The baseline is valid only on the machine that produced it, and it includes
+    datashader's compile cost. Run this test in its own process
+    (`pytest -m slow -k switch_back`) so it pays the same cost. It builds its own
+    dataset so uxarray's polygon cache is cold, as after opening in point mode.
+    """
+    import json
+
+    from tests.data.bench_render_modes import BASELINE_JSON
+    from tests.data.grids import make_global_dataset
+
+    baseline = json.loads(BASELINE_JSON.read_text())[_BIG_PROJECTION]["polygons_first_draw"]
+    ds_ = make_global_dataset(_BIG_STEP_DEG)
+    v = ds_.variables[0]
+    step = ds_.time_steps[0]
+    build_cell_centers(ds_, _BIG_PROJECTION)  # the user was in point mode
+
+    _, elapsed = _timed(
+        lambda: _shade(build_geodataframe(ds_, v, step, _BIG_PROJECTION),
+                       RenderMode.POLYGONS, "v")
+    )
+    print(f"\nswitch back to polygons: {elapsed:.3f} s (baseline {baseline:.3f} s)")
+    assert elapsed <= 1.2 * baseline

@@ -17,7 +17,13 @@ from PySide6.QtWidgets import (
 from uxview.data.dataset import Dataset, DatasetLoadError, open_dataset
 from uxview.data.models import TimeStep, Variable
 from uxview.render.colorbar import render_colorbar
-from uxview.render.models import RasterResult, ZoomRasterRequest
+from uxview.render.models import (
+    DEFAULT_RENDER_MODE,
+    RasterResult,
+    RenderMode,
+    ZoomRasterRequest,
+)
+from uxview.render.points import CellCenters, build_cell_centers, build_point_frame
 from uxview.render.projection import DEFAULT_PROJECTION
 from uxview.render.raster import (
     RasterEngine,
@@ -29,6 +35,7 @@ from uxview.widgets.colorbar_view import ColorbarView
 from uxview.widgets.colormap_selector import DEFAULT_COLORMAP, ColormapSelector
 from uxview.widgets.plot_view import PlotView, fit_aspect_ratio
 from uxview.widgets.projection_selector import ProjectionSelector
+from uxview.widgets.render_mode_selector import RenderModeSelector
 from uxview.widgets.timestep_selector import TimeStepSelector
 from uxview.widgets.variable_selector import VariableSelector
 
@@ -46,10 +53,15 @@ class MainWindow(QMainWindow):
         self._current_time_step: TimeStep | None = None
         self._current_colormap: str = DEFAULT_COLORMAP
         self._current_projection: str = DEFAULT_PROJECTION
-        # Built on the main thread whenever dataset/variable/time-step/projection
-        # changes, then reused across pan/zoom (see render/raster.py: building a
-        # geodataframe touches cartopy/PROJ, which is not safe off the main thread).
-        self._current_geodataframe: Any | None = None
+        self._current_render_mode: RenderMode = DEFAULT_RENDER_MODE
+        # Built on the main thread whenever dataset/variable/time-step/projection/
+        # render mode changes, then reused across pan/zoom (see render/raster.py:
+        # building either frame touches cartopy/PROJ, which is not safe off the
+        # main thread). Polygon geodataframe in POLYGONS mode, point frame in POINTS.
+        self._current_frame: Any | None = None
+        # Projected cell centers for point mode, cached per (dataset, projection) so
+        # variable/time-step/colormap changes only re-slice values (research.md §4).
+        self._current_cell_centers: CellCenters | None = None
 
         self._open_combined_action = QAction("Open Combined Dataset...", self)
         self._open_combined_action.triggered.connect(self._prompt_open_combined)
@@ -71,10 +83,13 @@ class MainWindow(QMainWindow):
         self._colormap_selector.selection_changed.connect(self._on_colormap_changed)
         self._projection_selector = ProjectionSelector(central)
         self._projection_selector.selection_changed.connect(self._on_projection_changed)
+        self._render_mode_selector = RenderModeSelector(central)
+        self._render_mode_selector.selection_changed.connect(self._on_render_mode_changed)
         self._controls_layout.addWidget(self._variable_selector)
         self._controls_layout.addWidget(self._time_step_selector)
         self._controls_layout.addWidget(self._colormap_selector)
         self._controls_layout.addWidget(self._projection_selector)
+        self._controls_layout.addWidget(self._render_mode_selector)
         self._controls_layout.addStretch(1)
         layout.addLayout(self._controls_layout)
 
@@ -135,11 +150,12 @@ class MainWindow(QMainWindow):
             return
 
         self._dataset = dataset
+        self._current_cell_centers = None
         self._current_variable = dataset.variables[0]
         self._current_time_step = dataset.time_steps[0]
         self._variable_selector.set_variables(dataset.variables)
         self._time_step_selector.set_time_steps(dataset.time_steps)
-        self._render_current_selection(extent=full_extent(dataset, self._current_projection))
+        self._render_current_selection(extent=self._full_extent())
         self.statusBar().showMessage(self._status_text())
 
     # -- Variable / time-step selection (User Story 2) -----------------------
@@ -169,17 +185,40 @@ class MainWindow(QMainWindow):
             # so always reset to the new projection's full extent rather than
             # trying to preserve the old zoom/pan (unlike variable/time-step
             # changes, which do preserve it per FR-007).
-            self._render_current_selection(
-                extent=full_extent(self._dataset, self._current_projection)
+            self._current_cell_centers = None
+            self._render_current_selection(extent=self._full_extent())
+
+    def _on_render_mode_changed(self, mode: RenderMode) -> None:
+        self._current_render_mode = mode
+        if self._dataset is not None:
+            # Keep the current zoom/pan (FR-006): both modes share one coordinate
+            # space for a given projection.
+            self._render_current_selection(extent=self._current_extent())
+            self.statusBar().showMessage(self._status_text())
+
+    def _cell_centers(self) -> CellCenters:
+        """The cached point-mode cell centers, rebuilt only for a new dataset or
+        projection. Main thread only (calls cartopy/PROJ)."""
+        assert self._dataset is not None
+        centers = self._current_cell_centers
+        if centers is None or centers.projection != self._current_projection:
+            centers = build_cell_centers(self._dataset, self._current_projection)
+            self._current_cell_centers = centers
+        return centers
+
+    def _full_extent(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        assert self._dataset is not None
+        if self._current_render_mode is RenderMode.POINTS:
+            return full_extent(
+                self._dataset, self._current_projection, RenderMode.POINTS, self._cell_centers()
             )
+        return full_extent(self._dataset, self._current_projection)
 
     def _current_extent(self) -> tuple[tuple[float, float], tuple[float, float]]:
         """The extent to render at: the view's current extent if it has one
         (preserving zoom/pan, FR-007), otherwise the dataset's full extent."""
         assert self._dataset is not None
-        return self._plot_view.current_extent or full_extent(
-            self._dataset, self._current_projection
-        )
+        return self._plot_view.current_extent or self._full_extent()
 
     # -- Mouse zoom / pan (User Story 3) -------------------------------------
 
@@ -190,10 +229,11 @@ class MainWindow(QMainWindow):
         width: int,
         height: int,
     ) -> None:
-        if self._current_geodataframe is None or self._current_variable is None:
+        if self._current_frame is None or self._current_variable is None:
             return
         request = ZoomRasterRequest(
-            geodataframe=self._current_geodataframe,
+            frame=self._current_frame,
+            render_mode=self._current_render_mode,
             variable_name=self._current_variable.name,
             colormap=self._current_colormap,
             x_range=x_range,
@@ -217,14 +257,23 @@ class MainWindow(QMainWindow):
         plot_height = max(viewport_size.height(), 1)
         x_range, y_range = fit_aspect_ratio(*extent, plot_width, plot_height)
 
-        # Main thread only: rebuilds the geodataframe (touches cartopy/PROJ) and
-        # caches it for reuse by subsequent pan/zoom, which run on a background
-        # thread via RasterEngine and must never touch to_geodataframe themselves.
-        self._current_geodataframe = build_geodataframe(
-            self._dataset, self._current_variable, self._current_time_step, self._current_projection
-        )
+        # Main thread only: rebuilds the frame (touches cartopy/PROJ) and caches it
+        # for reuse by subsequent pan/zoom, which run on a background thread via
+        # RasterEngine and must never project anything themselves.
+        if self._current_render_mode is RenderMode.POINTS:
+            self._current_frame = build_point_frame(
+                self._dataset, self._current_variable, self._current_time_step, self._cell_centers()
+            )
+        else:
+            self._current_frame = build_geodataframe(
+                self._dataset,
+                self._current_variable,
+                self._current_time_step,
+                self._current_projection,
+            )
         result = aggregate_and_shade(
-            self._current_geodataframe,
+            self._current_frame,
+            self._current_render_mode,
             self._current_variable.name,
             self._current_colormap,
             x_range,
@@ -250,5 +299,6 @@ class MainWindow(QMainWindow):
         assert self._current_time_step is not None
         return (
             f"Variable: {self._current_variable.display_name} | "
-            f"Time: {self._current_time_step.label}"
+            f"Time: {self._current_time_step.label} | "
+            f"Render: {self._current_render_mode.value}"
         )

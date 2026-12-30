@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import numpy as np
+import pytest
+
 from uxview.data.dataset import open_dataset
 from uxview.render.models import RasterRequest
+from uxview.render.points import build_cell_centers
+from uxview.render.projection import COMMON_PROJECTIONS, get_projection
 from uxview.render.raster import full_extent, rasterize
 
 
@@ -46,3 +51,28 @@ def test_empty_view_never_raises(grid_path, multi_var_multi_time_data_path):
 
     # Must not raise -- contracts/raster-engine.md
     rasterize(request)
+
+
+@pytest.mark.parametrize("projection", COMMON_PROJECTIONS)
+def test_point_cells_match_polygon_cells(global_grid_dataset, projection):
+    """FR-003 / Clarification Q2: point mode draws exactly the cells polygon mode
+    draws, for every registered projection (contracts/raster-engine.md)."""
+    centers = build_cell_centers(global_grid_dataset, projection)
+    gdf = global_grid_dataset.uxds["v"].to_geodataframe(
+        periodic_elements="exclude", projection=get_projection(projection)
+    )
+    # `v` is the cell index, so the polygon frame's unique values are its cell set
+    # (uxarray may list a polygon more than once; see research.md section 7).
+    polygon_cells = set(np.unique(np.asarray(gdf["v"])).astype(int).tolist())
+
+    assert set(np.flatnonzero(centers.keep).tolist()) == polygon_cells
+    assert centers.projection == projection
+    assert len(centers.x) == len(centers.y) == int(centers.keep.sum())
+    assert np.all(np.isfinite(centers.x)) and np.all(np.isfinite(centers.y))
+
+
+@pytest.mark.parametrize(
+    ("projection", "expected"), [("PlateCarree", 2556), ("Orthographic", 1296)]
+)
+def test_point_cell_counts_match_research(global_grid_dataset, projection, expected):
+    assert int(build_cell_centers(global_grid_dataset, projection).keep.sum()) == expected

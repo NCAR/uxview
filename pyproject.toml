@@ -53,3 +53,5 @@ warn_redundant_casts = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
+markers = ["slow: ~1M-cell benchmarks (run with -m slow on the benchmark machine)"]
+addopts = "-m 'not slow'"
