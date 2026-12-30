@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
 
+import pytest
 from PySide6.QtGui import QImage
 
 from uxview.data.dataset import open_dataset
@@ -131,3 +133,31 @@ def test_rasterize_works_with_mpas_style_time_dimension_name(grid_path, mpas_sty
     result = rasterize(request)
 
     assert not result.image.isNull()
+
+
+@pytest.mark.parametrize("projection", ["PlateCarree", "Orthographic"])
+def test_polygon_render_matches_pre_feature_golden_image(projection):
+    """SC-004: polygon mode is byte-identical to the pre-feature render.
+
+    The golden PNGs were rendered at the commit before point mode existed (see
+    tests/data/make_polygon_golden.py). Pixel output can drift with a different
+    datashader/numba/matplotlib build or CPU, so the byte comparison only runs in
+    the environment the goldens were made in; the value range is checked anywhere.
+    """
+    from tests.data import make_polygon_golden as golden
+
+    expected = json.loads(golden.GOLDEN_JSON.read_text())
+    result = golden.render(projection)
+
+    expected_lo, expected_hi = expected["value_ranges"][projection]
+    assert math.isclose(result.value_range[0], expected_lo, rel_tol=1e-6)
+    assert math.isclose(result.value_range[1], expected_hi, rel_tol=1e-6)
+
+    if golden.environment() != expected["environment"]:
+        pytest.skip(
+            f"golden images were made with {expected['environment']}, this is "
+            f"{golden.environment()}; regenerate by checking out the pre-feature commit "
+            "and running `python -m tests.data.make_polygon_golden`"
+        )
+    expected_image = QImage(str(golden.golden_image_path(projection)))
+    assert golden.rgba_bytes(result.image) == golden.rgba_bytes(expected_image)

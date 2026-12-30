@@ -9,7 +9,8 @@ import matplotlib as mpl
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from uxview.render.models import RasterRequest, RasterResult, ZoomRasterRequest
+from uxview.render.models import RasterRequest, RasterResult, RenderMode, ZoomRasterRequest
+from uxview.render.points import CellCenters, build_cell_centers, build_point_frame
 from uxview.render.projection import get_projection
 from uxview.render.qimage import to_qimage
 
@@ -19,14 +20,28 @@ if TYPE_CHECKING:
 
 
 def full_extent(
-    dataset: Dataset, projection: str
+    dataset: Dataset,
+    projection: str,
+    render_mode: RenderMode = RenderMode.POLYGONS,
+    centers: CellCenters | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """The dataset grid's full spatial extent under the given projection, in the
     same coordinate space `rasterize()` renders in (i.e. `to_geodataframe()`'s
     coordinates) -- used for the initial default view, as the "zoom out to
     everything" target, and to reset the view whenever the projection changes
     (a previous extent's coordinates are meaningless in a new projection).
+
+    In POINTS mode it is the bounds of the projected cell centers, so point mode
+    never pays for a polygon build (research.md section 6). `centers` is built if
+    not given (main thread only, as for `build_cell_centers()`).
     """
+    if render_mode is RenderMode.POINTS:
+        if centers is None:
+            centers = build_cell_centers(dataset, projection)
+        return (
+            (float(centers.x.min()), float(centers.x.max())),
+            (float(centers.y.min()), float(centers.y.max())),
+        )
     min_x, min_y, max_x, max_y = dataset.uxds.uxgrid.to_geodataframe(
         periodic_elements="exclude", projection=get_projection(projection)
     ).geometry.total_bounds
@@ -53,7 +68,8 @@ def build_geodataframe(
 
 
 def aggregate_and_shade(
-    geodataframe: Any,
+    frame: Any,
+    render_mode: RenderMode,
     variable_name: str,
     colormap: str,
     x_range: tuple[float, float],
@@ -61,12 +77,14 @@ def aggregate_and_shade(
     plot_width: int,
     plot_height: int,
 ) -> RasterResult:
-    """Aggregate an already-built geodataframe to an image at one view extent.
+    """Aggregate an already-built frame to an image at one view extent.
 
-    Pipeline (research.md §2): a raw `datashader.Canvas.polygons()` aggregation
-    -> `shade()` -> QImage. No HoloViews/Bokeh object is ever constructed. Pure
+    Pipeline (research.md §2): a raw `datashader.Canvas.polygons()` aggregation of
+    the polygon geodataframe (POLYGONS), or `Canvas.points()` of the point frame
+    with no spreading, so each cell center fills one pixel (POINTS) -> `shade()`
+    -> QImage. No HoloViews/Bokeh object is ever constructed. Pure
     numpy/numba/PIL -- safe to run on a background thread (unlike
-    `build_geodataframe()` above).
+    `build_geodataframe()` and `build_cell_centers()`).
     """
     canvas = ds.Canvas(
         plot_width=plot_width,
@@ -74,7 +92,10 @@ def aggregate_and_shade(
         x_range=x_range,
         y_range=y_range,
     )
-    aggregate = canvas.polygons(geodataframe, geometry="geometry", agg=ds.mean(variable_name))
+    if render_mode is RenderMode.POINTS:
+        aggregate = canvas.points(frame, "x", "y", agg=ds.mean(variable_name))
+    else:
+        aggregate = canvas.polygons(frame, geometry="geometry", agg=ds.mean(variable_name))
 
     values = aggregate.values
     if np.all(np.isnan(values)):
@@ -102,11 +123,17 @@ def rasterize(request: RasterRequest) -> RasterResult:
     instead, which only ever runs `aggregate_and_shade()` on its background
     thread, never this function.
     """
-    geodataframe = build_geodataframe(
-        request.dataset, request.variable, request.time_step, request.projection
-    )
+    frame: Any
+    if request.render_mode is RenderMode.POINTS:
+        centers = build_cell_centers(request.dataset, request.projection)
+        frame = build_point_frame(request.dataset, request.variable, request.time_step, centers)
+    else:
+        frame = build_geodataframe(
+            request.dataset, request.variable, request.time_step, request.projection
+        )
     return aggregate_and_shade(
-        geodataframe,
+        frame,
+        request.render_mode,
         request.variable.name,
         request.colormap,
         request.x_range,
@@ -130,7 +157,8 @@ class _RasterJob(QRunnable):
     def run(self) -> None:
         request = self._request
         result = aggregate_and_shade(
-            request.geodataframe,
+            request.frame,
+            request.render_mode,
             request.variable_name,
             request.colormap,
             request.x_range,
@@ -147,12 +175,12 @@ class RasterEngine(QObject):
     (contracts/raster-engine.md: a stale in-flight aggregation must never
     overwrite a newer one) via a monotonically increasing generation counter.
 
-    Deliberately takes a `ZoomRasterRequest` (an already-built geodataframe),
-    not a `RasterRequest` -- building the geodataframe touches cartopy/PROJ,
+    Deliberately takes a `ZoomRasterRequest` (an already-built frame), not a
+    `RasterRequest` -- building either frame touches cartopy/PROJ,
     which is not safe to run off the main thread (see raster.py's
     `build_geodataframe()` docstring). The caller is responsible for building
-    the geodataframe on the main thread whenever the dataset, variable, time
-    step, or projection changes, and reusing it across pan/zoom.
+    the frame on the main thread whenever the dataset, variable, time
+    step, projection, or render mode changes, and reusing it across pan/zoom.
     """
 
     result_ready = Signal(object)  # RasterResult

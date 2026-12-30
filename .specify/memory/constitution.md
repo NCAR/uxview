@@ -1,19 +1,23 @@
 <!--
 SYNC IMPACT REPORT
-Version change: [template] → 1.0.0
-Modified principles: N/A (initial ratification from template)
-Principles established:
-  I. Code Quality
-  II. Testing Standards (NON-NEGOTIABLE)
-  III. User Experience Consistency
-  IV. Performance Requirements
-Added sections: Quality Gates, Development Workflow, Governance
-Removed sections: None (template's optional 5th principle slot omitted — only 4
-  principles were requested)
-Templates requiring follow-up: plan-template.md, spec-template.md, tasks-template.md,
-  checklist-template.md were not modified (out of scope for this command) — review
-  them against the principles below when next touched.
+Version change: 1.0.0 → 1.0.1 (PATCH: wording fix, no semantic change)
+Modified principles:
+  III. User Experience Consistency: the manual check now happens "in the running
+    application (browser or desktop)" instead of "in a running browser". The app is
+    a native desktop app, so the old wording could not literally be met.
+Modified sections:
+  Quality Gates: the manual check now happens "in the running application" instead of
+    "in a running browser".
+Added sections: None
+Removed sections: None
+Templates requiring follow-up: None. No template refers to the browser wording.
+Dependent docs: the interpretation notes in specs/001-uxarray-grid-viewer/plan.md and
+  specs/002-point-render-mode/plan.md (Constitution Check III) are no longer needed.
+  Removing them is outside this command (see Next Actions).
 Follow-up TODOs: None
+
+Previous report (1.0.0, initial ratification): established Principles I–IV and the
+Quality Gates, Development Workflow and Governance sections.
 -->
 
 # UXarray Viewer Constitution
@@ -47,8 +51,9 @@ reliable guard as the codebase and contributor pool grow.
 All user-facing surfaces MUST follow a single, consistent design language: shared
 colors, spacing, typography, and interaction patterns across every view. Loading
 states, empty states, and error states MUST be handled consistently rather than
-ad hoc per component. Any user-facing change MUST be manually exercised in a running
-browser — golden path plus at least one edge case — before it is reported as done;
+ad hoc per component. Any user-facing change MUST be manually exercised in the running
+application (browser or desktop) — golden path plus at least one edge case — before
+it is reported as done;
 type-checks and unit tests verify correctness, not the felt experience of using the
 feature. Keyboard navigation and sufficient contrast MUST be considered for new UI.
 
@@ -73,8 +78,8 @@ explorable interactively; performance is a correctness property here, not a nice
 Every pull request MUST satisfy all of the following before merge:
 - Linting and type-checking pass with zero errors.
 - The automated test suite passes in CI, including tests new or updated for this change.
-- For any user-facing change: a documented manual verification pass in a running
-  browser, covering the golden path and at least one edge case.
+- For any user-facing change: a documented manual verification pass in the running
+  application, covering the golden path and at least one edge case.
 - For any change touching data loading, geometry processing, or rendering: attached
   before/after benchmark results.
 
@@ -106,4 +111,4 @@ Compliance review: every PR and every code review MUST verify compliance with th
 principles above. Complexity or deviations MUST be explicitly justified in the PR
 description; reviewers MAY reject on constitution grounds alone.
 
-**Version**: 1.0.0 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-07-30
+**Version**: 1.0.1 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-12-30

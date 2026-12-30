@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from uxview.data.models import TimeStep, Variable
+from uxview.render.models import DEFAULT_RENDER_MODE, RenderMode
 from uxview.render.projection import COMMON_PROJECTIONS, DEFAULT_PROJECTION
 from uxview.widgets.colormap_selector import (
     COMMON_COLORMAPS,
@@ -8,6 +9,7 @@ from uxview.widgets.colormap_selector import (
     ColormapSelector,
 )
 from uxview.widgets.projection_selector import ProjectionSelector
+from uxview.widgets.render_mode_selector import RenderModeSelector
 from uxview.widgets.timestep_selector import TimeStepSelector
 from uxview.widgets.variable_selector import VariableSelector
 
@@ -102,3 +104,26 @@ def test_projection_selector_emits_signal_on_user_change(qtbot):
 
     assert blocker.args == ["Robinson"]
     assert selector.current_projection() == "Robinson"
+
+
+def test_render_mode_selector_lists_polygons_and_points_with_polygons_default(qtbot):
+    selector = RenderModeSelector()
+    qtbot.addWidget(selector)
+
+    assert selector.current_render_mode() is RenderMode.POLYGONS
+    assert DEFAULT_RENDER_MODE is RenderMode.POLYGONS
+    assert [selector._combo.itemText(i) for i in range(selector._combo.count())] == [
+        "Polygons",
+        "Points",
+    ]
+
+
+def test_render_mode_selector_emits_signal_on_user_change(qtbot):
+    selector = RenderModeSelector()
+    qtbot.addWidget(selector)
+
+    with qtbot.waitSignal(selector.selection_changed, timeout=1000) as blocker:
+        selector._combo.setCurrentText("Points")
+
+    assert blocker.args == [RenderMode.POINTS]
+    assert selector.current_render_mode() is RenderMode.POINTS

@@ -89,3 +89,12 @@ def invalid_dataset_path(tmp_path):
     path = tmp_path / "not_a_dataset.nc"
     path.write_text("this is plain text, not netCDF")
     return path
+
+
+@pytest.fixture(scope="session")
+def global_grid_dataset():
+    """A global 5-degree lon/lat grid (2,592 cells) with `v` = cell index and `w`
+    reversed, shared with the golden-image and benchmark scripts in tests/data/."""
+    from tests.data.grids import make_global_dataset
+
+    return make_global_dataset(5.0)

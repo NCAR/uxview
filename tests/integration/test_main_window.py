@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from uxview.main_window import MainWindow
+from uxview.render.models import RenderMode
+from uxview.render.raster import full_extent
+from uxview.widgets.plot_view import fit_aspect_ratio
 
 
 def _no_op_critical(monkeypatch, calls):
@@ -361,3 +365,188 @@ def test_projection_selection_persists_across_opening_a_new_dataset(
 
     assert window._current_projection == "Mollweide"
     assert window._projection_selector.current_projection() == "Mollweide"
+
+
+def _plot_bytes(window) -> bytes:
+    return window._plot_view._pixmap_item.pixmap().toImage().constBits().tobytes()
+
+
+def test_selecting_points_redraws_as_points_and_updates_status(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    polygon_plot = _plot_bytes(window)
+    colorbar_updates = []
+    original = window._colorbar_view.display_colorbar
+    monkeypatch.setattr(
+        window._colorbar_view,
+        "display_colorbar",
+        lambda image: (colorbar_updates.append(image), original(image)),
+    )
+
+    window._render_mode_selector._combo.setCurrentText("Points")
+
+    assert window._current_render_mode is RenderMode.POINTS
+    assert _plot_bytes(window) != polygon_plot
+    assert colorbar_updates
+    assert "Render: Points" in window.statusBar().currentMessage()
+
+
+def test_switching_back_to_polygons_restores_the_polygon_image(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    polygon_plot = _plot_bytes(window)
+
+    window._render_mode_selector._combo.setCurrentText("Points")
+    window._render_mode_selector._combo.setCurrentText("Polygons")
+
+    assert _plot_bytes(window) == polygon_plot
+    assert "Render: Polygons" in window.statusBar().currentMessage()
+
+
+def test_choosing_points_before_opening_a_dataset_draws_in_points(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+
+    window._render_mode_selector._combo.setCurrentText("Points")
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    assert list(window._current_frame.columns[:2]) == ["x", "y"]
+    assert "Render: Points" in window.statusBar().currentMessage()
+
+
+def _open_in_points(qtbot, *paths):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths(list(paths))
+    window._render_mode_selector._combo.setCurrentText("Points")
+    return window
+
+
+def _assert_still_points(window):
+    assert window._render_mode_selector.current_render_mode() is RenderMode.POINTS
+    assert "Render: Points" in window.statusBar().currentMessage()
+    assert list(window._current_frame.columns[:2]) == ["x", "y"]
+
+
+def _zoom_to_middle_half(qtbot, window):
+    (x0, x1), (y0, y1) = window._plot_view.current_extent
+    zoomed = (
+        (x0 + (x1 - x0) * 0.25, x1 - (x1 - x0) * 0.25),
+        (y0 + (y1 - y0) * 0.25, y1 - (y1 - y0) * 0.25),
+    )
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit(*zoomed, 200, 150)
+    return zoomed
+
+
+def test_points_mode_persists_across_variable_time_step_and_colormap_changes(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = _open_in_points(qtbot, grid_path, multi_var_multi_time_data_path)
+
+    window._variable_selector._combo.setCurrentIndex(1)
+    _assert_still_points(window)
+    window._time_step_selector._combo.setCurrentIndex(2)
+    _assert_still_points(window)
+    window._colormap_selector._combo.setCurrentText("plasma")
+    _assert_still_points(window)
+
+
+def test_points_mode_persists_across_projection_change_and_rebuilds_centers(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = _open_in_points(qtbot, grid_path, multi_var_multi_time_data_path)
+
+    window._projection_selector._combo.setCurrentText("Robinson")
+
+    _assert_still_points(window)
+    centers = window._current_cell_centers
+    assert centers.projection == "Robinson"
+    viewport = window._plot_view.viewport().size()
+    expected = fit_aspect_ratio(
+        *full_extent(window._dataset, "Robinson", RenderMode.POINTS, centers),
+        max(viewport.width(), 1),
+        max(viewport.height(), 1),
+    )
+    assert window._plot_view.current_extent == expected
+
+
+def test_points_mode_persists_when_opening_another_dataset(
+    qtbot, grid_path, multi_var_multi_time_data_path, global_grid_dataset, monkeypatch
+):
+    import uxview.main_window as main_window_module
+
+    window = _open_in_points(qtbot, grid_path, multi_var_multi_time_data_path)
+    monkeypatch.setattr(main_window_module, "open_dataset", lambda paths: global_grid_dataset)
+
+    window.open_paths([grid_path])
+
+    _assert_still_points(window)
+    assert len(window._current_cell_centers.keep) == global_grid_dataset.uxds.uxgrid.n_face
+
+
+def test_switching_render_mode_while_zoomed_keeps_the_extent(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    zoomed = _zoom_to_middle_half(qtbot, window)
+
+    window._render_mode_selector._combo.setCurrentText("Points")
+    assert window._plot_view.current_extent == zoomed
+    window._render_mode_selector._combo.setCurrentText("Polygons")
+    assert window._plot_view.current_extent == zoomed
+
+
+def test_zoom_in_points_mode_submits_point_frame(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = _open_in_points(qtbot, grid_path, multi_var_multi_time_data_path)
+    submitted = []
+    original_submit = window._raster_engine.submit
+    window._raster_engine.submit = lambda request: (
+        submitted.append(request),
+        original_submit(request),
+    )
+
+    _zoom_to_middle_half(qtbot, window)
+
+    (request,) = submitted
+    assert request.render_mode is RenderMode.POINTS
+    assert list(request.frame.columns) == ["x", "y", window._current_variable.name]
+
+
+def test_pan_in_points_mode_keeps_points(qtbot, grid_path, multi_var_multi_time_data_path):
+    window = _open_in_points(qtbot, grid_path, multi_var_multi_time_data_path)
+    submitted = []
+    window._raster_engine.submit = submitted.append
+    viewport = window._plot_view.viewport()
+    start_x_range = window._plot_view.current_extent[0]
+
+    qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=QPoint(100, 75))
+    qtbot.mouseMove(viewport, pos=QPoint(130, 75))
+    qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=QPoint(130, 75))
+
+    assert submitted
+    request = submitted[-1]
+    assert request.render_mode is RenderMode.POINTS
+    assert request.x_range != start_x_range

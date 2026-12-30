@@ -29,7 +29,7 @@ def test_submit_runs_aggregation_on_background_thread_and_emits_result(
     qtbot, grid_path, multi_var_multi_time_data_path
 ):
     from uxview.data.dataset import open_dataset
-    from uxview.render.models import ZoomRasterRequest
+    from uxview.render.models import RenderMode, ZoomRasterRequest
     from uxview.render.raster import build_geodataframe, full_extent
 
     dataset = open_dataset([grid_path, multi_var_multi_time_data_path])
@@ -41,7 +41,8 @@ def test_submit_runs_aggregation_on_background_thread_and_emits_result(
 
     engine = RasterEngine()
     request = ZoomRasterRequest(
-        geodataframe=geodataframe,
+        frame=geodataframe,
+        render_mode=RenderMode.POLYGONS,
         variable_name=variable.name,
         colormap="viridis",
         x_range=x_range,
@@ -62,7 +63,7 @@ def test_submit_discards_superseded_in_flight_request(
     qtbot, grid_path, multi_var_multi_time_data_path
 ):
     from uxview.data.dataset import open_dataset
-    from uxview.render.models import ZoomRasterRequest
+    from uxview.render.models import RenderMode, ZoomRasterRequest
     from uxview.render.raster import build_geodataframe, full_extent
 
     dataset = open_dataset([grid_path, multi_var_multi_time_data_path])
@@ -76,7 +77,8 @@ def test_submit_discards_superseded_in_flight_request(
 
     def make_request(width: int):
         return ZoomRasterRequest(
-            geodataframe=geodataframe,
+            frame=geodataframe,
+            render_mode=RenderMode.POLYGONS,
             variable_name=variable.name,
             colormap="viridis",
             x_range=x_range,
@@ -94,3 +96,32 @@ def test_submit_discards_superseded_in_flight_request(
 
     assert len(results) == 1
     assert results[0].image.width() == 32
+
+
+def test_submit_aggregates_point_frame_on_background_thread(qtbot):
+    import numpy as np
+    import pandas as pd
+
+    from tests.data.make_polygon_golden import rgba_bytes
+    from uxview.render.models import RenderMode, ZoomRasterRequest
+
+    frame = pd.DataFrame({"x": [1.0, 5.0, 9.0], "y": [1.0, 5.0, 9.0], "v": [1.0, 2.0, 3.0]})
+    engine = RasterEngine()
+    request = ZoomRasterRequest(
+        frame=frame,
+        render_mode=RenderMode.POINTS,
+        variable_name="v",
+        colormap="viridis",
+        x_range=(0.0, 10.0),
+        y_range=(0.0, 10.0),
+        plot_width=50,
+        plot_height=50,
+    )
+
+    with qtbot.waitSignal(engine.result_ready, timeout=2000) as blocker:
+        engine.submit(request)
+
+    (result,) = blocker.args
+    assert (result.x_range, result.y_range) == ((0.0, 10.0), (0.0, 10.0))
+    alpha = np.frombuffer(rgba_bytes(result.image), dtype=np.uint8)[3::4]
+    assert np.count_nonzero(alpha) == 3
