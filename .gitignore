@@ -22,3 +22,6 @@ env/
 
 # OS cruft
 .DS_Store
+
+# Spec Kit extension catalog download cache
+.specify/extensions/.cache/
