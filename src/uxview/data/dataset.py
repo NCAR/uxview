@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import uxarray as ux
+import xarray as xr
 
 from uxview.data.models import TimeStep, Variable
 
@@ -47,15 +49,10 @@ def open_dataset(paths: Sequence[Path | str]) -> Dataset:
         raise DatasetLoadError("No file was selected.")
 
     grid_source = resolved[0]
-    if len(resolved) == 1:
-        data_source: Path | list[Path] = resolved[0]
-    elif len(resolved) == 2:
-        data_source = resolved[1]
-    else:
-        data_source = resolved[1:]
+    data_sources = resolved[1:] or [resolved[0]]
 
     try:
-        uxds = ux.open_dataset(grid_source, data_source)
+        uxds = _open_uxdataset(grid_source, data_sources)
     except Exception as exc:
         joined = ", ".join(str(p) for p in resolved)
         raise DatasetLoadError(
@@ -81,16 +78,52 @@ def open_dataset(paths: Sequence[Path | str]) -> Dataset:
     )
 
 
+# uxarray annotates `open_mfdataset(paths: str | PathLike, **kwargs: dict[...])`,
+# but its own docstring passes a list of paths and it forwards kwargs such as
+# `combine=` to xarray. Typed as Any so mypy checks our call against what the
+# function accepts rather than its too-narrow annotations.
+_open_mfdataset: Any = ux.open_mfdataset
+
+
+def _open_uxdataset(grid_source: Path, data_sources: list[Path]) -> ux.UxDataset:
+    """Open a grid with one data file, or with several data files combined.
+
+    Several data files are first combined by their coordinates, which orders
+    time-split files by their time values and merges files holding different
+    variables. Files whose record dimension has no coordinate values (e.g. MPAS
+    "Time") cannot be ordered that way, so they are joined in the order given
+    along the files' unlimited (record) dimension instead.
+    """
+    if len(data_sources) == 1:
+        return ux.open_dataset(grid_source, data_sources[0])
+    try:
+        return _open_mfdataset(grid_source, data_sources)
+    except ValueError:
+        record_dim = _unlimited_dim(data_sources[0])
+        if record_dim is None:
+            raise
+        return _open_mfdataset(
+            grid_source, data_sources, combine="nested", concat_dim=record_dim
+        )
+
+
+def _unlimited_dim(path: Path) -> str | None:
+    """The file's single unlimited (record) dimension, if it has exactly one."""
+    with xr.open_dataset(path) as ds:
+        unlimited = list(ds.encoding.get("unlimited_dims", ()))
+    return str(unlimited[0]) if len(unlimited) == 1 else None
+
+
 def _detect_time_dim(uxds: ux.UxDataset) -> str | None:
     """The dataset's time/record dimension name, whatever the source file calls
     it (e.g. "time" per UGRID/CF, "Time" for MPAS) -- found by looking at what
     non-grid, non-face dimension face-centered variables actually carry, rather
     than assuming a fixed name.
     """
-    grid_dims = set(uxds.uxgrid.dims)
+    grid_dims = {str(d) for d in uxds.uxgrid.dims}
     candidates: set[str] = set()
     for da in uxds.data_vars.values():
-        dims = set(da.dims)
+        dims = {str(d) for d in da.dims}
         if _FACE_DIM not in dims:
             continue
         extra = dims - grid_dims - {_FACE_DIM}
