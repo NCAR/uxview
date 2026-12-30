@@ -29,7 +29,7 @@ no browser or notebook required.
 
 ## Installation
 
-Requires Python 3.11+.
+Requires Python 3.12+ (the uxarray versions this is tested with require it).
 
 ```bash
 python -m venv .venv

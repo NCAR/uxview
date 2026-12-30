@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import numpy as np
+import xarray as xr
+
 from uxview.data.dataset import open_dataset
 
 
@@ -72,3 +75,42 @@ def test_open_dataset_time_steps_get_generic_labels_when_no_coordinate_exists(
         "Time step 2",
         "Time step 3",
     ]
+
+
+def _write_time_split_data_files(tmp_path, *, time_dim, with_coordinate):
+    """Two data files holding consecutive time records (2 + 2) of one variable,
+    as model output split across files usually is."""
+    paths = []
+    for part in range(2):
+        values = np.full((2, 3), part, dtype="float32")
+        coords = {time_dim: [2 * part, 2 * part + 1]} if with_coordinate else {}
+        path = tmp_path / f"data_part{part}.nc"
+        xr.Dataset({"t2m": ((time_dim, "n_face"), values)}, coords=coords).to_netcdf(
+            path, unlimited_dims=[time_dim]
+        )
+        paths.append(path)
+    return paths
+
+
+def test_open_grid_plus_several_data_files_combines_their_time_steps(grid_path, tmp_path):
+    data_paths = _write_time_split_data_files(tmp_path, time_dim="time", with_coordinate=True)
+
+    dataset = open_dataset([grid_path, *data_paths])
+
+    assert [v.name for v in dataset.variables] == ["t2m"]
+    assert len(dataset.time_steps) == 4
+    np.testing.assert_array_equal(dataset.uxds["t2m"].values[:, 0], [0.0, 0.0, 1.0, 1.0])
+
+
+def test_open_grid_plus_several_mpas_style_data_files_without_time_coordinate(
+    grid_path, tmp_path
+):
+    # MPAS history files: record dimension "Time" with no coordinate values, so the
+    # files cannot be ordered by coordinate and are joined in the order given.
+    data_paths = _write_time_split_data_files(tmp_path, time_dim="Time", with_coordinate=False)
+
+    dataset = open_dataset([grid_path, *data_paths])
+
+    assert dataset.time_dim == "Time"
+    assert len(dataset.time_steps) == 4
+    np.testing.assert_array_equal(dataset.uxds["t2m"].values[:, 0], [0.0, 0.0, 1.0, 1.0])
