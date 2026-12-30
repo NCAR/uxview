@@ -9,7 +9,13 @@ import matplotlib as mpl
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from uxview.render.models import RasterRequest, RasterResult, RenderMode, ZoomRasterRequest
+from uxview.render.models import (
+    ColorbarExtend,
+    RasterRequest,
+    RasterResult,
+    RenderMode,
+    ZoomRasterRequest,
+)
 from uxview.render.points import CellCenters, build_cell_centers, build_point_frame
 from uxview.render.projection import get_projection
 from uxview.render.qimage import to_qimage
@@ -76,8 +82,15 @@ def aggregate_and_shade(
     y_range: tuple[float, float],
     plot_width: int,
     plot_height: int,
+    value_range: tuple[float, float] | None = None,
 ) -> RasterResult:
     """Aggregate an already-built frame to an image at one view extent.
+
+    `value_range` fixes the color scale: values map to colors by it, not by what
+    happens to be in view, so pan/zoom never recolors the data. Values outside it
+    are drawn in the end colors, and `RasterResult.extend` says which ends were
+    hit. Without it (or with a NaN range) the scale stretches to the min/max of
+    the aggregated view, the pre-fix behavior kept for callers that pass none.
 
     Pipeline (research.md §2): a raw `datashader.Canvas.polygons()` aggregation of
     the polygon geodataframe (POLYGONS), or `Canvas.points()` of the point frame
@@ -98,12 +111,31 @@ def aggregate_and_shade(
         aggregate = canvas.polygons(frame, geometry="geometry", agg=ds.mean(variable_name))
 
     values = aggregate.values
-    if np.all(np.isnan(values)):
-        value_range = (math.nan, math.nan)
+    has_data = not np.all(np.isnan(values))
+    cmap = mpl.colormaps[colormap]
+    extend: ColorbarExtend = "neither"
+    if value_range is not None and math.isfinite(value_range[0]) and math.isfinite(value_range[1]):
+        vmin, vmax = value_range
+        # A constant range has no span to stretch over; widen it the same way
+        # render_colorbar() does so the data is still drawn, mid-scale.
+        span = (vmin - 0.5, vmax + 0.5) if vmin == vmax else (vmin, vmax)
+        shaded = tf.shade(aggregate, cmap=cmap, how="linear", span=span)
+        if has_data:
+            below = float(np.nanmin(values)) < vmin
+            above = float(np.nanmax(values)) > vmax
+            if below and above:
+                extend = "both"
+            elif below:
+                extend = "min"
+            elif above:
+                extend = "max"
+        value_range = (float(vmin), float(vmax))
     else:
-        value_range = (float(np.nanmin(values)), float(np.nanmax(values)))
-
-    shaded = tf.shade(aggregate, cmap=mpl.colormaps[colormap], how="linear")
+        if has_data:
+            value_range = (float(np.nanmin(values)), float(np.nanmax(values)))
+        else:
+            value_range = (math.nan, math.nan)
+        shaded = tf.shade(aggregate, cmap=cmap, how="linear")
     image = to_qimage(shaded.to_pil())
 
     return RasterResult(
@@ -111,6 +143,7 @@ def aggregate_and_shade(
         value_range=value_range,
         x_range=x_range,
         y_range=y_range,
+        extend=extend,
     )
 
 
@@ -140,6 +173,7 @@ def rasterize(request: RasterRequest) -> RasterResult:
         request.y_range,
         request.plot_width,
         request.plot_height,
+        request.value_range,
     )
 
 
@@ -165,6 +199,7 @@ class _RasterJob(QRunnable):
             request.y_range,
             request.plot_width,
             request.plot_height,
+            request.value_range,
         )
         self._signals.finished.emit(result, self._generation)
 

@@ -9,12 +9,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStatusBar,
     QVBoxLayout,
     QWidget,
 )
 
-from uxview.data.dataset import Dataset, DatasetLoadError, open_dataset
+from uxview.data.dataset import Dataset, DatasetLoadError, open_dataset, slice_value_range
 from uxview.data.models import TimeStep, Variable
 from uxview.render.colorbar import render_colorbar
 from uxview.render.models import (
@@ -62,6 +63,11 @@ class MainWindow(QMainWindow):
         # Projected cell centers for point mode, cached per (dataset, projection) so
         # variable/time-step/colormap changes only re-slice values (research.md §4).
         self._current_cell_centers: CellCenters | None = None
+        # The fixed color-scale range per variable name: taken from all cells of
+        # the time step shown when the variable is first displayed, then kept
+        # through pan, zoom, time-step, colormap, projection and render-mode
+        # changes until "Recalculate range" or a new dataset replaces it.
+        self._value_ranges: dict[str, tuple[float, float]] = {}
 
         self._open_combined_action = QAction("Open Combined Dataset...", self)
         self._open_combined_action.triggered.connect(self._prompt_open_combined)
@@ -97,8 +103,17 @@ class MainWindow(QMainWindow):
         self._plot_view = PlotView(central)
         self._plot_view.viewport_changed.connect(self._on_viewport_changed)
         plot_row.addWidget(self._plot_view, stretch=1)
+        colorbar_column = QVBoxLayout()
         self._colorbar_view = ColorbarView(central)
-        plot_row.addWidget(self._colorbar_view)
+        colorbar_column.addWidget(self._colorbar_view, stretch=1)
+        self._recalculate_range_button = QPushButton("Recalculate range", central)
+        self._recalculate_range_button.setToolTip(
+            "Rescale the colors to the minimum and maximum of the time step shown"
+        )
+        self._recalculate_range_button.setEnabled(False)
+        self._recalculate_range_button.clicked.connect(self._on_recalculate_range)
+        colorbar_column.addWidget(self._recalculate_range_button)
+        plot_row.addLayout(colorbar_column)
         layout.addLayout(plot_row, stretch=1)
 
         self._raster_engine = RasterEngine(self)
@@ -151,6 +166,8 @@ class MainWindow(QMainWindow):
 
         self._dataset = dataset
         self._current_cell_centers = None
+        self._value_ranges.clear()
+        self._recalculate_range_button.setEnabled(True)
         self._current_variable = dataset.variables[0]
         self._current_time_step = dataset.time_steps[0]
         self._variable_selector.set_variables(dataset.variables)
@@ -196,6 +213,31 @@ class MainWindow(QMainWindow):
             self._render_current_selection(extent=self._current_extent())
             self.statusBar().showMessage(self._status_text())
 
+    def _on_recalculate_range(self) -> None:
+        """Replace the current variable's fixed range with the min/max of the
+        time step now shown, and redraw at the current view."""
+        if self._dataset is None:
+            return
+        assert self._current_variable is not None
+        assert self._current_time_step is not None
+        self._value_ranges[self._current_variable.name] = slice_value_range(
+            self._dataset, self._current_variable, self._current_time_step
+        )
+        self._render_current_selection(extent=self._current_extent())
+
+    def _current_value_range(self) -> tuple[float, float]:
+        """The current variable's fixed range, computed from the time step on
+        screen the first time the variable is shown."""
+        assert self._dataset is not None
+        assert self._current_variable is not None
+        assert self._current_time_step is not None
+        name = self._current_variable.name
+        if name not in self._value_ranges:
+            self._value_ranges[name] = slice_value_range(
+                self._dataset, self._current_variable, self._current_time_step
+            )
+        return self._value_ranges[name]
+
     def _cell_centers(self) -> CellCenters:
         """The cached point-mode cell centers, rebuilt only for a new dataset or
         projection. Main thread only (calls cartopy/PROJ)."""
@@ -240,6 +282,7 @@ class MainWindow(QMainWindow):
             y_range=y_range,
             plot_width=width,
             plot_height=height,
+            value_range=self._current_value_range(),
         )
         self._raster_engine.submit(request)
 
@@ -280,6 +323,7 @@ class MainWindow(QMainWindow):
             y_range,
             plot_width,
             plot_height,
+            value_range=self._current_value_range(),
         )
         self._display_result(result)
 
@@ -291,6 +335,7 @@ class MainWindow(QMainWindow):
             result.value_range,
             colorbar_size.width(),
             max(colorbar_size.height(), 1),
+            extend=result.extend,
         )
         self._colorbar_view.display_colorbar(colorbar_image)
 

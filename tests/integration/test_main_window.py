@@ -295,29 +295,147 @@ def test_colorbar_is_populated_after_opening_a_dataset(
     assert not pixmap.isNull()
 
 
-def test_colorbar_updates_when_zoom_changes_the_visible_value_range(
-    qtbot, grid_path, multi_var_multi_time_data_path
-):
+def _record_colorbar_ranges(monkeypatch) -> list[tuple[float, float]]:
+    """Record the value range handed to every colorbar render."""
+    import uxview.main_window as main_window_module
+
+    ranges: list[tuple[float, float]] = []
+    real_render_colorbar = main_window_module.render_colorbar
+
+    def _recording(cmap_name, value_range, *args, **kwargs):
+        ranges.append(tuple(value_range))
+        return real_render_colorbar(cmap_name, value_range, *args, **kwargs)
+
+    monkeypatch.setattr(main_window_module, "render_colorbar", _recording)
+    return ranges
+
+
+def _slice_range(window, variable_name: str, time_index: int) -> tuple[float, float]:
+    da = window._dataset.uxds[variable_name]
+    if window._dataset.time_dim in da.dims:
+        da = da.isel({window._dataset.time_dim: time_index})
+    return (float(da.values.min()), float(da.values.max()))
+
+
+def _open_recording(qtbot, monkeypatch, *paths):
+    ranges = _record_colorbar_ranges(monkeypatch)
     window = MainWindow()
     qtbot.addWidget(window)
     window.resize(200, 150)
     window.show()
-    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    window.open_paths(list(paths))
+    return window, ranges
 
-    colorbar_before = window._colorbar_view.pixmap().toImage().constBits().tobytes()
 
-    # The conftest.py fixture grid has one face exactly covering x:[0,10], y:[0,10]
-    # (see _FACE_VERTICES) -- crop just inside that single face's interior, which
-    # is guaranteed to isolate a different (single-value) data range from the
-    # full 3-face extent's aggregate min/max.
+def test_colorbar_range_stays_fixed_when_zooming_into_one_cell(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window, ranges = _open_recording(qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path)
+    initial = _slice_range(window, "temperature", 0)
+    assert ranges[-1] == initial
+
+    # The conftest.py grid has one face exactly covering x:[0,10], y:[0,10]; a
+    # view inside it used to collapse the color scale to that one cell's value.
     with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000) as blocker:
         window._plot_view.viewport_changed.emit((0.5, 9.5), (0.5, 9.5), 200, 150)
     (result,) = blocker.args
 
-    assert result.value_range[0] == result.value_range[1]  # a single face's constant value
+    assert result.value_range == initial
+    assert ranges[-1] == initial
 
-    colorbar_after = window._colorbar_view.pixmap().toImage().constBits().tobytes()
-    assert colorbar_after != colorbar_before
+
+def test_colorbar_range_stays_fixed_across_pan_time_step_colormap_and_projection(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window, ranges = _open_recording(qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path)
+    initial = _slice_range(window, "temperature", 0)
+    assert _slice_range(window, "temperature", 2) != initial  # random data differs
+
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        viewport = window._plot_view.viewport()
+        qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=QPoint(100, 75))
+        qtbot.mouseMove(viewport, pos=QPoint(130, 75))
+        qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=QPoint(130, 75))
+    assert ranges[-1] == initial
+
+    window._time_step_selector._combo.setCurrentIndex(2)
+    assert ranges[-1] == initial
+    window._colormap_selector._combo.setCurrentText("plasma")
+    assert ranges[-1] == initial
+    window._projection_selector._combo.setCurrentText("Robinson")
+    assert ranges[-1] == initial
+    window._render_mode_selector._combo.setCurrentText("Points")
+    assert ranges[-1] == initial
+
+
+def test_each_variable_keeps_its_own_range(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window, ranges = _open_recording(qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path)
+    first = window._current_variable.name
+    first_range = ranges[-1]
+
+    window._time_step_selector._combo.setCurrentIndex(1)
+    window._variable_selector._combo.setCurrentIndex(1)
+    second = window._current_variable.name
+    # A variable first shown at time step 1 takes its range from time step 1.
+    assert ranges[-1] == _slice_range(window, second, 1)
+
+    window._time_step_selector._combo.setCurrentIndex(3)
+    window._variable_selector._combo.setCurrentIndex(0)
+    assert window._current_variable.name == first
+    assert ranges[-1] == first_range
+
+
+def test_recalculate_range_uses_the_displayed_time_step(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window, ranges = _open_recording(qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path)
+    window._time_step_selector._combo.setCurrentIndex(2)
+    _zoom_to_middle_half(qtbot, window)
+    zoomed = window._plot_view.current_extent
+
+    qtbot.mouseClick(window._recalculate_range_button, Qt.MouseButton.LeftButton)
+
+    expected = _slice_range(window, "temperature", 2)
+    assert ranges[-1] == expected
+    assert window._plot_view.current_extent == zoomed  # recalculating keeps the view
+
+    _zoom_to_middle_half(qtbot, window)
+    assert ranges[-1] == expected  # the new range sticks
+
+
+def test_recalculate_range_button_is_keyboard_reachable_and_needs_a_dataset(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    ranges = _record_colorbar_ranges(monkeypatch)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    button = window._recalculate_range_button
+    assert button.focusPolicy() & Qt.FocusPolicy.TabFocus
+    assert not button.isEnabled()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    assert button.isEnabled()
+
+    window._time_step_selector._combo.setCurrentIndex(3)
+    button.setFocus()
+    qtbot.keyClick(button, Qt.Key.Key_Space)
+    assert ranges[-1] == _slice_range(window, "temperature", 3)
+
+
+def test_opening_a_dataset_resets_the_ranges(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window, ranges = _open_recording(qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path)
+    window._time_step_selector._combo.setCurrentIndex(2)
+    qtbot.mouseClick(window._recalculate_range_button, Qt.MouseButton.LeftButton)
+    assert ranges[-1] == _slice_range(window, "temperature", 2)
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    assert ranges[-1] == _slice_range(window, "temperature", 0)
 
 
 def test_selecting_a_projection_reprojects_and_resets_the_view(

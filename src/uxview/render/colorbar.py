@@ -9,15 +9,23 @@ from matplotlib.figure import Figure
 from PIL import Image
 from PySide6.QtGui import QImage
 
+from uxview.render.models import ColorbarExtend
 from uxview.render.qimage import to_qimage
 
 _DPI = 100
 
 
 def render_colorbar(
-    cmap_name: str, value_range: tuple[float, float], width_px: int, height_px: int
+    cmap_name: str,
+    value_range: tuple[float, float],
+    width_px: int,
+    height_px: int,
+    extend: ColorbarExtend = "neither",
 ) -> QImage:
     """A vertical, tick-labeled colorbar for the given colormap and data range.
+
+    `extend` ("neither", "min", "max", "both") draws an arrow at each end where
+    visible data lies outside the range and is clamped to that end's color.
 
     Returns a fully transparent image if `value_range` has no valid data (e.g.
     the current view contains no faces) -- there is nothing meaningful to label
@@ -36,7 +44,13 @@ def render_colorbar(
     canvas = FigureCanvasAgg(figure)
     ax = figure.add_axes((0.35, 0.06, 0.3, 0.88))
     norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
-    Colorbar(ax, cmap=matplotlib.colormaps[cmap_name], norm=norm, orientation="vertical")
+    Colorbar(
+        ax,
+        cmap=matplotlib.colormaps[cmap_name],
+        norm=norm,
+        orientation="vertical",
+        extend=extend,
+    )
 
     canvas.draw()
     buffer = np.asarray(canvas.buffer_rgba())

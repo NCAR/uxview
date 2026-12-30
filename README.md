@@ -28,7 +28,12 @@ no browser or notebook required.
   zoomed in, the points are visibly separate
 - **Mouse zoom and pan**, re-rendered at full detail for the current view
   rather than stretching a fixed-resolution image
-- **Annotated colorbar** reflecting the currently visible data range
+- **Annotated colorbar** with a fixed color range per variable, taken from
+  the time step shown when the variable is first displayed, so zooming,
+  panning and changing the time step never recolor the data. **Recalculate
+  range** (below the colorbar) rescales to the time step on screen; values
+  outside the range are drawn in the end colors and marked by arrows on the
+  colorbar
 - Scales to large unstructured grids (verified against a real 655k-face MPAS
   30 km global mesh)
 

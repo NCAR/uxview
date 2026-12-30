@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QImage
@@ -20,6 +20,10 @@ class RenderMode(StrEnum):
 
 
 DEFAULT_RENDER_MODE = RenderMode.POLYGONS
+
+ColorbarExtend = Literal["neither", "min", "max", "both"]
+"""Which ends of a fixed color range visible values fell outside of (matplotlib's
+colorbar `extend` values)."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,8 @@ class RasterRequest:
     colormap: str
     projection: str
     render_mode: RenderMode = RenderMode.POLYGONS
+    value_range: tuple[float, float] | None = None
+    """Fixed color-scale range; `None` stretches to the visible data."""
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,8 @@ class ZoomRasterRequest:
     y_range: tuple[float, float]
     plot_width: int
     plot_height: int
+    value_range: tuple[float, float] | None = None
+    """Fixed color-scale range; `None` stretches to the visible data."""
 
 
 @dataclass(frozen=True)
@@ -71,5 +79,10 @@ class RasterResult:
 
     image: QImage
     value_range: tuple[float, float]
+    """The range the colors were scaled to (the fixed range when one was given)."""
     x_range: tuple[float, float]
     y_range: tuple[float, float]
+    extend: ColorbarExtend = "neither"
+    """Which ends of a fixed range visible values fell outside of and were drawn
+    in the end color: "neither", "min", "max" or "both" (matplotlib's colorbar
+    `extend` values)."""
