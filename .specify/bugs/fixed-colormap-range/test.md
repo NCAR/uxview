@@ -108,3 +108,9 @@ two additions at the same spot, so both were kept.
 | Reproduction (post-fix) | `repro.py` on the working tree | pass: output identical to the run above |
 
 The mypy residual risk is resolved. The manual pass in the running app is still open.
+
+## Manual verification (2026-12-30)
+
+After the merge, the fix was tested by hand in the running app and **passed**. This closes
+the last residual risk above (no person had yet looked at the running app). Per-step
+notes were not recorded.

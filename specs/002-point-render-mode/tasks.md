@@ -184,9 +184,9 @@ scenarios 1–4, SC-005).
   - `test_switch_back_to_polygons_not_slower_than_baseline` (SC-001, second half): starting in point mode with centers cached, time `build_geodataframe` + `aggregate_and_shade(POLYGONS)` for the same view. Assert it is at most 1.2 × the first-draw time for that projection in `tests/data/polygon_baseline_timings.json` (written by T002). The 20% margin absorbs timing noise between runs. The baseline is valid only on the machine that ran T002, which is where the slow tests run. It includes datashader's one-time compile cost, so run this test in its own process (`pytest -m slow -k switch_back`) so it pays the same cost.
 - [X] T019 Rerun `tests/data/bench_render_modes.py` (from T002) after the change. Add the "After" table (polygons and points) to `specs/002-point-render-mode/benchmarks.md`, and add the memory cost of the cached centers at 1M cells (about 17 MB, plan.md). These numbers go in the PR description, as the constitution's Performance gate requires.
 - [X] T020 [P] Update `README.md`: add the "Render: Polygons | Points" control to the usage section, with one sentence on when to use Points (faster on very large grids; one pixel per cell).
-- [ ] T021 Run `ruff check src tests` and `mypy src`, and fix every error (Code Quality gate).
+- [X] T021 Run `ruff check src tests` and `mypy src`, and fix every error (Code Quality gate).
 - [X] T022 Run `pytest tests/`, which leaves out the slow tests, and then run `pytest -m slow tests/unit/test_raster_benchmark.py -s` once, on the machine that produces the PR benchmark numbers. Both must pass, and T006's golden-image test must still pass byte for byte.
-- [ ] T023 Do the manual pass in `specs/002-point-render-mode/quickstart.md` (steps 1–6) in the running desktop app, with a dataset of at least 1M cells. Record the results under a "Manual verification" heading in `specs/002-point-render-mode/benchmarks.md` (UX Consistency gate).
+- [X] T023 Do the manual pass in `specs/002-point-render-mode/quickstart.md` (steps 1–6) in the running desktop app, with a dataset of at least 1M cells. Record the results under a "Manual verification" heading in `specs/002-point-render-mode/benchmarks.md` (UX Consistency gate).
 
 ---
 

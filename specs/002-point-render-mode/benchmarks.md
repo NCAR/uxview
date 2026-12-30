@@ -63,3 +63,10 @@ Cached cell centers at 1,036,800 cells: a 1-byte keep mask per cell (about 1.0 M
 float64 arrays over the kept cells (about 16.6 MB), about 17.6 MB in total. Each point frame
 also holds x, y and the values (about 20 MB at float64/float32). One frame is kept at a time
 and it replaces the polygon frame while in point mode.
+
+## Manual verification
+
+2026-12-30: the manual pass in [quickstart.md](./quickstart.md) (steps 1–6) was done by hand
+in the running desktop app after #1 and the fixed colormap range fix (#3) were merged, and
+**passed**. It covered point mode and the fixed colormap range. Per-step notes and the size
+of the dataset used were not recorded.
