@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QImage
+
+    from uxview.data.dataset import Dataset
+    from uxview.data.models import TimeStep, Variable
+
+
+@dataclass(frozen=True)
+class RasterRequest:
+    """One unit of 'please rasterize this' work (data-model.md).
+
+    MAIN-THREAD ONLY: `rasterize()` builds a geodataframe from this request,
+    which touches cartopy/PROJ (see render/raster.py). Pan/zoom uses
+    `ZoomRasterRequest` instead, which is safe off the main thread.
+    """
+
+    dataset: Dataset
+    variable: Variable
+    time_step: TimeStep
+    x_range: tuple[float, float]
+    y_range: tuple[float, float]
+    plot_width: int
+    plot_height: int
+    colormap: str
+    projection: str
+
+
+@dataclass(frozen=True)
+class ZoomRasterRequest:
+    """One unit of background-thread-safe "please re-aggregate this" work, used
+    exclusively for pan/zoom (User Story 3). Carries an already-built
+    geodataframe (produced on the main thread by `build_geodataframe()`
+    whenever the dataset/variable/time-step/projection changes) instead of a
+    `Dataset`/`Variable`/`TimeStep`, since building the geodataframe is the one
+    part of the pipeline that is not safe to run on a background thread.
+    """
+
+    geodataframe: Any
+    variable_name: str
+    colormap: str
+    x_range: tuple[float, float]
+    y_range: tuple[float, float]
+    plot_width: int
+    plot_height: int
+
+
+@dataclass(frozen=True)
+class RasterResult:
+    """Output of the rendering pipeline (data-model.md), consumed by PlotView."""
+
+    image: QImage
+    value_range: tuple[float, float]
+    x_range: tuple[float, float]
+    y_range: tuple[float, float]

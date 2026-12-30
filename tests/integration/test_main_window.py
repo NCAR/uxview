@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+from uxview.main_window import MainWindow
+
+
+def _no_op_critical(monkeypatch, calls):
+    def _fake_critical(self, title, text, *args, **kwargs):
+        calls.append((title, text))
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr(QMessageBox, "critical", _fake_critical)
+
+
+def test_open_valid_dataset_shows_default_plot(qtbot, grid_path, multi_var_multi_time_data_path):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(400, 300)
+    window.show()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    assert window._dataset is not None
+    assert window._plot_view.current_extent is not None
+    assert window._current_variable is not None
+    assert window._current_time_step is not None
+
+
+def test_opening_second_dataset_replaces_the_first(
+    qtbot, grid_path, multi_var_multi_time_data_path, single_var_single_time_combined_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    first_label = window._dataset.label
+
+    window.open_paths([single_var_single_time_combined_path])
+
+    assert window._dataset.label != first_label
+    assert [v.name for v in window._dataset.variables] == ["temperature"]
+
+
+def test_opening_invalid_file_shows_error_and_preserves_prior_plot(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path, invalid_dataset_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+    good_dataset = window._dataset
+
+    calls: list[tuple[str, str]] = []
+    _no_op_critical(monkeypatch, calls)
+
+    window.open_paths([invalid_dataset_path])
+
+    assert len(calls) == 1
+    assert window._dataset is good_dataset
+
+
+def test_selecting_different_variable_updates_plot_keeping_time_step(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    time_step_before = window._current_time_step
+    other_index = next(
+        i for i, v in enumerate(window._dataset.variables) if v != window._current_variable
+    )
+    window._variable_selector._combo.setCurrentIndex(other_index)
+
+    assert window._current_variable == window._dataset.variables[other_index]
+    assert window._current_time_step == time_step_before
+
+
+def test_selecting_different_time_step_updates_plot_keeping_variable(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    variable_before = window._current_variable
+    window._time_step_selector._combo.setCurrentIndex(1)
+
+    assert window._current_time_step == window._dataset.time_steps[1]
+    assert window._current_variable == variable_before
+
+
+def test_single_time_step_dataset_disables_time_step_widget(
+    qtbot, single_var_single_time_combined_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    window.open_paths([single_var_single_time_combined_path])
+
+    assert not window._time_step_selector._combo.isEnabled()
+    assert window._time_step_selector._combo.count() == 1
+
+
+def test_zoom_re_renders_at_the_new_extent(qtbot, grid_path, multi_var_multi_time_data_path):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    full_x_range, full_y_range = window._plot_view.current_extent
+    span_x = full_x_range[1] - full_x_range[0]
+    span_y = full_y_range[1] - full_y_range[0]
+    zoomed_x_range = (full_x_range[0] + span_x * 0.25, full_x_range[1] - span_x * 0.25)
+    zoomed_y_range = (full_y_range[0] + span_y * 0.25, full_y_range[1] - span_y * 0.25)
+
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit(zoomed_x_range, zoomed_y_range, 200, 150)
+
+    assert window._plot_view.current_extent == (zoomed_x_range, zoomed_y_range)
+    assert window._plot_view.current_extent != (full_x_range, full_y_range)
+
+
+def test_zooming_back_out_returns_toward_full_extent(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    full_extent = window._plot_view.current_extent
+    x_range, y_range = full_extent
+    span_x = x_range[1] - x_range[0]
+    span_y = y_range[1] - y_range[0]
+    zoomed_extent = (
+        (x_range[0] + span_x * 0.25, x_range[1] - span_x * 0.25),
+        (y_range[0] + span_y * 0.25, y_range[1] - span_y * 0.25),
+    )
+
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit(*zoomed_extent, 200, 150)
+    assert window._plot_view.current_extent != full_extent
+
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit(*full_extent, 200, 150)
+
+    assert window._plot_view.current_extent == full_extent
+
+
+def test_changing_variable_while_zoomed_in_preserves_the_zoomed_extent(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    full_x_range, full_y_range = window._plot_view.current_extent
+    span_x = full_x_range[1] - full_x_range[0]
+    span_y = full_y_range[1] - full_y_range[0]
+    zoomed_extent = (
+        (full_x_range[0] + span_x * 0.25, full_x_range[1] - span_x * 0.25),
+        (full_y_range[0] + span_y * 0.25, full_y_range[1] - span_y * 0.25),
+    )
+
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit(*zoomed_extent, 200, 150)
+
+    other_index = next(
+        i for i, v in enumerate(window._dataset.variables) if v != window._current_variable
+    )
+    window._variable_selector._combo.setCurrentIndex(other_index)
+
+    assert window._plot_view.current_extent == zoomed_extent
+
+
+def test_open_combined_menu_action_opens_a_single_selected_file(
+    qtbot, monkeypatch, single_var_single_time_combined_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileName",
+        lambda *a, **k: (str(single_var_single_time_combined_path), ""),
+    )
+
+    window._prompt_open_combined()
+
+    assert window._dataset is not None
+    assert [v.name for v in window._dataset.variables] == ["temperature"]
+
+
+def test_open_combined_menu_action_does_nothing_if_dialog_is_cancelled(qtbot, monkeypatch):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+
+    window._prompt_open_combined()
+
+    assert window._dataset is None
+
+
+def test_open_grid_and_data_menu_action_uses_grid_file_first_regardless_of_dialog_order(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(grid_path), ""))
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileNames",
+        lambda *a, **k: ([str(multi_var_multi_time_data_path)], ""),
+    )
+
+    window._prompt_open_grid_and_data()
+
+    assert window._dataset is not None
+    assert set(window._dataset.source_paths) == {grid_path, multi_var_multi_time_data_path}
+    assert {v.name for v in window._dataset.variables} == {"temperature", "pressure"}
+
+
+def test_open_grid_and_data_menu_action_does_nothing_if_grid_dialog_is_cancelled(
+    qtbot, monkeypatch
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileNames",
+        lambda *a, **k: (calls.append(1), ([], ""))[1],
+    )
+
+    window._prompt_open_grid_and_data()
+
+    assert window._dataset is None
+    assert calls == []
+
+
+def test_selecting_a_colormap_updates_plot_and_colorbar(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    plot_before = window._plot_view._pixmap_item.pixmap().toImage().constBits().tobytes()
+    colorbar_before = window._colorbar_view.pixmap().toImage().constBits().tobytes()
+
+    window._colormap_selector._combo.setCurrentText("plasma")
+
+    assert window._current_colormap == "plasma"
+    plot_after = window._plot_view._pixmap_item.pixmap().toImage().constBits().tobytes()
+    colorbar_after = window._colorbar_view.pixmap().toImage().constBits().tobytes()
+    assert plot_after != plot_before
+    assert colorbar_after != colorbar_before
+
+
+def test_colorbar_is_populated_after_opening_a_dataset(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    pixmap = window._colorbar_view.pixmap()
+    assert pixmap is not None
+    assert not pixmap.isNull()
+
+
+def test_colorbar_updates_when_zoom_changes_the_visible_value_range(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    colorbar_before = window._colorbar_view.pixmap().toImage().constBits().tobytes()
+
+    # The conftest.py fixture grid has one face exactly covering x:[0,10], y:[0,10]
+    # (see _FACE_VERTICES) -- crop just inside that single face's interior, which
+    # is guaranteed to isolate a different (single-value) data range from the
+    # full 3-face extent's aggregate min/max.
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000) as blocker:
+        window._plot_view.viewport_changed.emit((0.5, 9.5), (0.5, 9.5), 200, 150)
+    (result,) = blocker.args
+
+    assert result.value_range[0] == result.value_range[1]  # a single face's constant value
+
+    colorbar_after = window._colorbar_view.pixmap().toImage().constBits().tobytes()
+    assert colorbar_after != colorbar_before
+
+
+def test_selecting_a_projection_reprojects_and_resets_the_view(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    # Zoom in first, so we can confirm the projection change resets the view
+    # rather than trying to preserve a now-meaningless extent.
+    full_x_range, full_y_range = window._plot_view.current_extent
+    with qtbot.waitSignal(window._raster_engine.result_ready, timeout=2000):
+        window._plot_view.viewport_changed.emit((0.5, 9.5), (0.5, 9.5), 200, 150)
+    assert window._plot_view.current_extent != (full_x_range, full_y_range)
+
+    plot_before = window._plot_view._pixmap_item.pixmap().toImage().constBits().tobytes()
+
+    window._projection_selector._combo.setCurrentText("Robinson")
+
+    assert window._current_projection == "Robinson"
+    # Robinson coordinates are in projected meters, wildly different in scale
+    # from PlateCarree's +/-180 degree extent -- confirms a real reprojection
+    # happened, not just a cosmetic redraw.
+    new_x_range, new_y_range = window._plot_view.current_extent
+    assert abs(new_x_range[1] - new_x_range[0]) > 1000
+    plot_after = window._plot_view._pixmap_item.pixmap().toImage().constBits().tobytes()
+    assert plot_after != plot_before
+
+
+def test_projection_selection_persists_across_opening_a_new_dataset(
+    qtbot, grid_path, multi_var_multi_time_data_path, single_var_single_time_combined_path
+):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    window._projection_selector._combo.setCurrentText("Mollweide")
+    assert window._current_projection == "Mollweide"
+
+    window.open_paths([single_var_single_time_combined_path])
+
+    assert window._current_projection == "Mollweide"
+    assert window._projection_selector.current_projection() == "Mollweide"
