@@ -218,3 +218,38 @@ def test_switch_back_to_polygons_not_slower_than_baseline():
     )
     print(f"\nswitch back to polygons: {elapsed:.3f} s (baseline {baseline:.3f} s)")
     assert elapsed <= 1.2 * baseline
+
+
+@pytest.mark.slow
+def test_first_plot_at_least_2x_sooner_when_starting_in_points(qtbot, monkeypatch):
+    """SC-001 (feature 003): launching in Points shows the first plot at least 2x
+    sooner than launching in Polygons, at ~1M cells.
+
+    Each mode gets a *fresh* dataset: the module's shared `million_cell_dataset`
+    has uxarray's polygon cache warmed by an earlier test, which would make the
+    Polygons time artificially fast and order-dependent. This test doesn't
+    pre-warm anything, as a real launch wouldn't. But when it runs after the other
+    slow tests, datashader's JIT is already compiled, which shortens both timings
+    (about 0.3 s vs 2.6 s, against 0.6 s vs 4.5 s when run alone). Points runs
+    first, so any shared warm-up only helps Polygons, which keeps the 2x check
+    conservative.
+    """
+    import uxview.main_window as main_window_module
+    from tests.data.grids import make_global_dataset
+    from uxview.main_window import MainWindow
+
+    times = {}
+    for mode in (RenderMode.POINTS, RenderMode.POLYGONS):
+        dataset = make_global_dataset(_BIG_STEP_DEG)
+        monkeypatch.setattr(main_window_module, "open_dataset", lambda paths, d=dataset: d)
+        window = MainWindow(render_mode=mode)
+        qtbot.addWidget(window)
+        window.resize(900, 600)
+        window.show()
+        _, times[mode] = _timed(lambda w=window: w.open_paths(["x"]))
+
+    print(
+        f"\nfirst plot: points {times[RenderMode.POINTS]:.2f} s, "
+        f"polygons {times[RenderMode.POLYGONS]:.2f} s"
+    )
+    assert times[RenderMode.POINTS] * 2 <= times[RenderMode.POLYGONS]
