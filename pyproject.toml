@@ -10,6 +10,7 @@ dependencies = [
     "datashader>=0.16",
     "spatialpandas>=0.4",
     "geopandas>=0.14",
+    "pyarrow>=14",
     "xarray>=2024.1",
     "dask>=2024.1",
     "numpy>=1.26",
@@ -36,6 +37,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+uxview = ["resources/outlines/*.parquet", "resources/outlines/README.md"]
 
 [tool.ruff]
 line-length = 100

@@ -24,6 +24,7 @@ from uxview.render.models import (
     RenderMode,
     ZoomRasterRequest,
 )
+from uxview.render.outlines import ProjectedOutlines, project_outlines
 from uxview.render.points import CellCenters, build_cell_centers, build_point_frame
 from uxview.render.projection import DEFAULT_PROJECTION
 from uxview.render.raster import (
@@ -70,6 +71,9 @@ class MainWindow(QMainWindow):
         # through pan, zoom, time-step, colormap, projection and render-mode
         # changes until "Recalculate range" or a new dataset replaces it.
         self._value_ranges: dict[str, tuple[float, float]] = {}
+        # Continent outlines projected into the current projection, built on the
+        # main thread (cartopy/PROJ) the first time they are drawn in it.
+        self._projected_outlines: ProjectedOutlines | None = None
 
         self._open_combined_action = QAction("Open Combined Dataset...", self)
         self._open_combined_action.triggered.connect(self._prompt_open_combined)
@@ -78,6 +82,15 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self._open_combined_action)
         file_menu.addAction(self._open_grid_and_data_action)
+
+        # On at every start and never saved (FR-003); its checked state is the
+        # only record of whether outlines are shown.
+        self._outlines_action = QAction("&Continental Boundaries", self)
+        self._outlines_action.setCheckable(True)
+        self._outlines_action.setChecked(True)
+        self._outlines_action.toggled.connect(self._on_outlines_toggled)
+        self._overlays_menu = self.menuBar().addMenu("&Overlays")
+        self._overlays_menu.addAction(self._outlines_action)
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -227,6 +240,18 @@ class MainWindow(QMainWindow):
         )
         self._render_current_selection(extent=self._current_extent())
 
+    def _on_outlines_toggled(self, _checked: bool) -> None:
+        """Redraw the current view with or without outlines (FR-007): the
+        already-built frame is re-aggregated at the current extent in the
+        background, so nothing is reloaded or re-projected."""
+        extent = self._plot_view.current_extent
+        if self._current_frame is None or extent is None:
+            return
+        viewport_size = self._plot_view.viewport().size()
+        self._on_viewport_changed(
+            *extent, max(viewport_size.width(), 1), max(viewport_size.height(), 1)
+        )
+
     def _current_value_range(self) -> tuple[float, float]:
         """The current variable's fixed range, computed from the time step on
         screen the first time the variable is shown."""
@@ -249,6 +274,17 @@ class MainWindow(QMainWindow):
             centers = build_cell_centers(self._dataset, self._current_projection)
             self._current_cell_centers = centers
         return centers
+
+    def _outline_overlay(self) -> ProjectedOutlines | None:
+        """The outlines to draw, or None when Continental Boundaries is off.
+        Re-projected only when the projection changed. Main thread only."""
+        if not self._outlines_action.isChecked():
+            return None
+        outlines = self._projected_outlines
+        if outlines is None or outlines.projection != self._current_projection:
+            outlines = project_outlines(self._current_projection)
+            self._projected_outlines = outlines
+        return outlines
 
     def _full_extent(self) -> tuple[tuple[float, float], tuple[float, float]]:
         assert self._dataset is not None
@@ -285,6 +321,7 @@ class MainWindow(QMainWindow):
             plot_width=width,
             plot_height=height,
             value_range=self._current_value_range(),
+            outlines=self._outline_overlay(),
         )
         self._raster_engine.submit(request)
 
@@ -326,6 +363,7 @@ class MainWindow(QMainWindow):
             plot_width,
             plot_height,
             value_range=self._current_value_range(),
+            outlines=self._outline_overlay(),
         )
         self._display_result(result)
 

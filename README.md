@@ -35,6 +35,11 @@ no browser or notebook required.
   range** (below the colorbar) rescales to the time step on screen; values
   outside the range are drawn in the end colors and marked by arrows on the
   colorbar
+- **Continent outlines** — thin black coastlines and country borders drawn
+  over the data, on at every start. Turn them off and on with **Overlays →
+  Continental Boundaries**; zoom and pan are kept. The outlines get more
+  detailed once you zoom in, and work offline (the map data ships with the
+  viewer)
 - Scales to large unstructured grids (verified against a real 655k-face MPAS
   30 km global mesh)
 
@@ -74,6 +79,9 @@ The **File** menu also offers **Open Combined Dataset...** (one file) and
 **Open Grid + Data Files...** (an explicit grid-file picker followed by a
 data-file picker, so which file is the grid is never ambiguous).
 
+The **Overlays** menu has **Continental Boundaries** (Alt+O, then the arrow
+keys and Enter), checked at every start.
+
 ## Development
 
 ```bash
@@ -81,6 +89,9 @@ pytest tests/                 # full test suite (skips ~1M-cell benchmarks)
 pytest -m slow tests/unit/test_raster_benchmark.py -s   # ~1M-cell benchmarks
 pytest tests/unit tests/contract   # no display needed
 pytest tests/integration      # pytest-qt widget tests
+
+python scripts/build_outlines.py   # regenerate the bundled outline data (needs internet
+                                   # unless cartopy's Natural Earth cache has it)
 
 ruff check src tests          # lint
 ruff format src tests         # format
@@ -98,8 +109,15 @@ Polygons: UxDataArray.to_geodataframe(projection=...)
 Points:   Grid.face_lon/face_lat projected once per dataset + projection (cached)
               -> datashader.Canvas.points()    (one pixel per cell center)
     -> datashader.transfer_functions.shade()
+    [-> outlines: drawn with PIL on a transparent layer, composited on top]
     -> QImage
 ```
+
+Continent outlines are Natural Earth coastlines and land borders (public
+domain), bundled as two GeoParquet files in `src/uxview/resources/outlines/`:
+1:110M for wide views and 1:10M (simplified to about 550 m) from 2× zoom on.
+They are projected once per projection with the same transform as the data, so
+the two always line up.
 
 Point mode shows exactly the cells polygon mode shows: it leaves out the same
 antimeridian-crossing cells and the cells not visible in the projection.
@@ -113,7 +131,9 @@ never blocks the GUI.
 Full design history — spec, research decisions, data model, and task
 breakdown — lives under
 [`specs/001-uxarray-grid-viewer/`](specs/001-uxarray-grid-viewer/) and
-[`specs/002-point-render-mode/`](specs/002-point-render-mode/), produced
+[`specs/002-point-render-mode/`](specs/002-point-render-mode/),
+[`specs/003-startup-render-option/`](specs/003-startup-render-option/) and
+[`specs/004-continent-outlines/`](specs/004-continent-outlines/), produced
 via the [spec-kit](https://github.com/github/spec-kit) workflow. Project
 governance/principles are in
 [`.specify/memory/constitution.md`](.specify/memory/constitution.md).

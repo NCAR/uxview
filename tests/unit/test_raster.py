@@ -3,12 +3,17 @@ from __future__ import annotations
 import json
 import math
 
+import geopandas as gpd
+import numpy as np
+import pandas as pd
 import pytest
+import shapely
 from PySide6.QtGui import QImage
 
 from uxview.data.dataset import open_dataset
-from uxview.render.models import RasterRequest
-from uxview.render.raster import full_extent, rasterize
+from uxview.render.models import RasterRequest, RenderMode
+from uxview.render.outlines import ProjectedOutlines
+from uxview.render.raster import aggregate_and_shade, full_extent, rasterize
 
 
 def _dataset(grid_path, multi_var_multi_time_data_path):
@@ -161,3 +166,58 @@ def test_polygon_render_matches_pre_feature_golden_image(projection):
         )
     expected_image = QImage(str(golden.golden_image_path(projection)))
     assert golden.rgba_bytes(result.image) == golden.rgba_bytes(expected_image)
+
+
+# -- Continent outlines (feature 004, T009) ------------------------------------
+
+
+def _rgba(image: QImage) -> np.ndarray:
+    """A QImage (RGBA8888) as an (height, width, 4) uint8 array."""
+    image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    rows = np.frombuffer(bytes(image.constBits()), np.uint8).reshape(
+        image.height(), image.bytesPerLine()
+    )
+    return rows[:, : image.width() * 4].reshape(image.height(), image.width(), 4).copy()
+
+
+def _line_outlines(y: float) -> ProjectedOutlines:
+    """Synthetic outlines: one horizontal line across the test canvas at `y`."""
+    frame = gpd.GeoDataFrame(geometry=[shapely.LineString([(0.0, y), (10.0, y)])])
+    return ProjectedOutlines(projection="test", coarse=frame, detailed=frame, full_width=10.0)
+
+
+def _shade_points(**kwargs):
+    # Two cells sit on the line's row (x=5, x=7), so the line crosses data and
+    # empty canvas alike.
+    frame = pd.DataFrame({"x": [1.0, 5.0, 7.0], "y": [1.0, 2.5, 2.5], "v": [0.0, 1.0, 2.0]})
+    return aggregate_and_shade(
+        frame, RenderMode.POINTS, "v", "viridis", (0.0, 10.0), (0.0, 5.0), 20, 10,
+        value_range=(0.0, 2.0), **kwargs,
+    )
+
+
+def test_outlines_are_drawn_black_over_data_and_empty_canvas():
+    """FR-004: lines on top of the data; edge case: also over areas with no data."""
+    off = _rgba(_shade_points().image)
+    on = _rgba(_shade_points(outlines=_line_outlines(2.5)).image)
+
+    changed = np.any(on != off, axis=-1)
+    assert changed.sum() >= 15  # a line across the 20-pixel-wide canvas
+    assert (on[changed] == [0, 0, 0, 255]).all()
+    under_line_off = off[changed]
+    assert (under_line_off[:, 3] > 0).any(), "the line should cover some data pixels"
+    assert (under_line_off[:, 3] == 0).any(), "the line should cross empty canvas too"
+
+
+def test_outlines_do_not_change_the_color_scale():
+    off = _shade_points()
+    on = _shade_points(outlines=_line_outlines(2.5))
+    assert on.value_range == off.value_range
+    assert on.extend == off.extend
+
+
+def test_no_outlines_is_identical_to_omitting_the_argument():
+    """SC-006: with outlines off, the image is byte-for-byte today's."""
+    omitted = _rgba(_shade_points().image)
+    none = _rgba(_shade_points(outlines=None).image)
+    assert np.array_equal(omitted, none)
