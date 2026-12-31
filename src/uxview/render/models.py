@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
     from uxview.data.dataset import Dataset
     from uxview.data.models import TimeStep, Variable
+    from uxview.render.outlines import ProjectedOutlines
 
 
 class RenderMode(StrEnum):
@@ -71,6 +72,9 @@ class ZoomRasterRequest:
     plot_height: int
     value_range: tuple[float, float] | None = None
     """Fixed color-scale range; `None` stretches to the visible data."""
+    outlines: ProjectedOutlines | None = None
+    """Continent outlines to draw over the data, already projected on the main
+    thread; `None` draws none."""
 
 
 @dataclass(frozen=True)

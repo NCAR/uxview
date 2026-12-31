@@ -253,3 +253,90 @@ def test_first_plot_at_least_2x_sooner_when_starting_in_points(qtbot, monkeypatc
         f"polygons {times[RenderMode.POLYGONS]:.2f} s"
     )
     assert times[RenderMode.POINTS] * 2 <= times[RenderMode.POLYGONS]
+
+
+# -- Continent outlines (feature 004, T019) -------------------------------------
+
+
+def _best_of(fn, repeats: int = 5) -> float:
+    fn()  # warm-up: numba compile and caches
+    return min(_timed(fn)[1] for _ in range(repeats))
+
+
+@pytest.fixture(scope="module")
+def million_cell_frames(million_cell_dataset):
+    from uxview.render.points import build_cell_centers, build_point_frame
+    from uxview.render.raster import build_geodataframe
+
+    variable = million_cell_dataset.variables[0]
+    step = million_cell_dataset.time_steps[0]
+    centers = build_cell_centers(million_cell_dataset, _BIG_PROJECTION)
+    return {
+        RenderMode.POLYGONS: build_geodataframe(
+            million_cell_dataset, variable, step, _BIG_PROJECTION
+        ),
+        RenderMode.POINTS: build_point_frame(million_cell_dataset, variable, step, centers),
+    }
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mode", [RenderMode.POLYGONS, RenderMode.POINTS])
+@pytest.mark.parametrize("zoom", [1.0, 8.0])
+def test_outlines_add_at_most_20_percent_or_25ms_to_a_redraw(million_cell_frames, mode, zoom):
+    """SC-003 (amended): a pan/zoom redraw with outlines on takes at most 20% or
+    25 ms longer than with them off, whichever is larger."""
+    from uxview.render.outlines import project_outlines
+
+    outlines = project_outlines(_BIG_PROJECTION)
+    (x0, x1), (y0, y1) = _BIG_VIEW
+    cx, cy, hx, hy = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / (2 * zoom), (y1 - y0) / (2 * zoom)
+    view = ((cx - hx, cx + hx), (cy - hy, cy + hy))
+    frame = million_cell_frames[mode]
+
+    def redraw(lines=None):
+        return aggregate_and_shade(
+            frame, mode, "v", "viridis", *view, _BIG_WIDTH, _BIG_HEIGHT, outlines=lines
+        )
+
+    off = _best_of(redraw)
+    on = _best_of(lambda: redraw(outlines))
+    print(f"\n{mode.value} zoom {zoom:g}x: off {off * 1000:.1f} ms, on {on * 1000:.1f} ms")
+    assert on - off <= max(0.20 * off, 0.025)
+
+
+@pytest.mark.slow
+def test_toggling_outlines_redraws_within_half_a_second(qtbot, monkeypatch, million_cell_dataset):
+    """SC-004: in Polygons mode (the slower one), at ~1M cells."""
+    import uxview.main_window as main_window_module
+    from uxview.main_window import MainWindow
+
+    monkeypatch.setattr(main_window_module, "open_dataset", lambda paths: million_cell_dataset)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(1000, 700)
+    window.show()
+    window.open_paths([])
+
+    times = []
+    for checked in (False, True, False, True):
+        start = time.perf_counter()
+        with qtbot.waitSignal(window._raster_engine.result_ready, timeout=10_000):
+            window._outlines_action.setChecked(checked)
+        times.append(time.perf_counter() - start)
+    print(f"\ntoggle times: {', '.join(f'{t:.3f} s' for t in times)}")
+    assert max(times) <= 0.5
+
+
+@pytest.mark.slow
+def test_projecting_outlines_cost_per_projection():
+    """Extra main-thread work on a projection change (recorded, loosely bounded)."""
+    from uxview.render.outlines import OutlineLevel, load_outlines, project_outlines
+    from uxview.render.projection import COMMON_PROJECTIONS
+
+    for level in OutlineLevel:
+        load_outlines(level)
+    costs = {
+        name: _timed(lambda name=name: project_outlines(name))[1] for name in COMMON_PROJECTIONS
+    }
+    print("\nproject_outlines: " + ", ".join(f"{n} {t * 1000:.0f} ms" for n, t in costs.items()))
+    assert max(costs.values()) < 0.5

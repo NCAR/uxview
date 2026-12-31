@@ -7,6 +7,7 @@ import datashader as ds
 import datashader.transfer_functions as tf
 import matplotlib as mpl
 import numpy as np
+from PIL import Image
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from uxview.render.models import (
@@ -16,6 +17,7 @@ from uxview.render.models import (
     RenderMode,
     ZoomRasterRequest,
 )
+from uxview.render.outlines import ProjectedOutlines, draw_outlines
 from uxview.render.points import CellCenters, build_cell_centers, build_point_frame
 from uxview.render.projection import get_projection
 from uxview.render.qimage import to_qimage
@@ -83,6 +85,7 @@ def aggregate_and_shade(
     plot_width: int,
     plot_height: int,
     value_range: tuple[float, float] | None = None,
+    outlines: ProjectedOutlines | None = None,
 ) -> RasterResult:
     """Aggregate an already-built frame to an image at one view extent.
 
@@ -95,7 +98,12 @@ def aggregate_and_shade(
     Pipeline (research.md §2): a raw `datashader.Canvas.polygons()` aggregation of
     the polygon geodataframe (POLYGONS), or `Canvas.points()` of the point frame
     with no spreading, so each cell center fills one pixel (POINTS) -> `shade()`
-    -> QImage. No HoloViews/Bokeh object is ever constructed. Pure
+    -> QImage. No HoloViews/Bokeh object is ever constructed.
+
+    `outlines`, when given, draws the continent outlines at the detail level
+    for this view as 1-pixel opaque black lines on top of the data and over
+    empty areas alike (feature 004; see `render.outlines.draw_outlines`). Without them the image
+    is exactly what it was before outlines existed. Pure
     numpy/numba/PIL -- safe to run on a background thread (unlike
     `build_geodataframe()` and `build_cell_centers()`).
     """
@@ -136,7 +144,11 @@ def aggregate_and_shade(
         else:
             value_range = (math.nan, math.nan)
         shaded = tf.shade(aggregate, cmap=cmap, how="linear")
-    image = to_qimage(shaded.to_pil())
+    pil_image = shaded.to_pil()
+    if outlines is not None:
+        layer = draw_outlines(outlines, x_range, y_range, plot_width, plot_height)
+        pil_image = Image.alpha_composite(pil_image.convert("RGBA"), layer)
+    image = to_qimage(pil_image)
 
     return RasterResult(
         image=image,
@@ -200,6 +212,7 @@ class _RasterJob(QRunnable):
             request.plot_width,
             request.plot_height,
             request.value_range,
+            request.outlines,
         )
         self._signals.finished.emit(result, self._generation)
 
