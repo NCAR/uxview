@@ -127,3 +127,21 @@ def test_render_mode_selector_emits_signal_on_user_change(qtbot):
 
     assert blocker.args == [RenderMode.POINTS]
     assert selector.current_render_mode() is RenderMode.POINTS
+
+
+def test_render_mode_selector_can_start_on_points(qtbot):
+    selector = RenderModeSelector(initial=RenderMode.POINTS)
+    qtbot.addWidget(selector)
+
+    assert selector.current_render_mode() is RenderMode.POINTS
+    assert selector._combo.currentText() == "Points"
+
+
+def test_render_mode_selector_started_on_points_still_emits_on_user_change(qtbot):
+    selector = RenderModeSelector(initial=RenderMode.POINTS)
+    qtbot.addWidget(selector)
+
+    with qtbot.waitSignal(selector.selection_changed, timeout=1000) as blocker:
+        selector._combo.setCurrentText("Polygons")
+
+    assert blocker.args == [RenderMode.POLYGONS]

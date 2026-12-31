@@ -25,7 +25,8 @@ no browser or notebook required.
 - **Render selector** — `Polygons` (each cell filled, the default) or `Points`
   (each cell drawn as one pixel at its center). Points draws several times
   faster on very large grids, and zoom/pan is near-instant; on coarse grids
-  zoomed in, the points are visibly separate
+  zoomed in, the points are visibly separate. The starting mode can be set
+  with `--render` (see Usage)
 - **Mouse zoom and pan**, re-rendered at full detail for the current view
   rather than stretching a fixed-resolution image
 - **Annotated colorbar** with a fixed color range per variable, taken from
@@ -58,7 +59,16 @@ uxview combined.nc
 
 # Open a grid file plus one or more separate data files
 uxview grid.nc data.nc
+
+# Start in Points instead of Polygons (any order, any letter case)
+uxview --render points grid.nc data.nc
 ```
+
+`--render points|polygons` sets how cells are drawn at startup (default:
+`polygons`). Use `points` for very large grids, where it skips the slow polygon
+drawing and shows the first plot several times sooner. Use `polygons` for
+coarse grids, where points leave visible gaps. You can still switch in the
+window's **Render** selector.
 
 The **File** menu also offers **Open Combined Dataset...** (one file) and
 **Open Grid + Data Files...** (an explicit grid-file picker followed by a

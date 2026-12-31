@@ -11,7 +11,9 @@ class RenderModeSelector(QWidget):
 
     selection_changed = Signal(object)  # RenderMode
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, initial: RenderMode = DEFAULT_RENDER_MODE
+    ) -> None:
         super().__init__(parent)
 
         layout = QHBoxLayout(self)
@@ -19,7 +21,7 @@ class RenderModeSelector(QWidget):
         layout.addWidget(QLabel("Render:"))
         self._combo = QComboBox(self)
         self._combo.addItems([mode.value for mode in RenderMode])
-        self._combo.setCurrentText(DEFAULT_RENDER_MODE.value)
+        self._combo.setCurrentText(initial.value)
         layout.addWidget(self._combo)
         self._combo.currentTextChanged.connect(
             lambda text: self.selection_changed.emit(RenderMode(text))

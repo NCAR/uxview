@@ -668,3 +668,108 @@ def test_pan_in_points_mode_keeps_points(qtbot, grid_path, multi_var_multi_time_
     request = submitted[-1]
     assert request.render_mode is RenderMode.POINTS
     assert request.x_range != start_x_range
+
+
+def test_main_window_can_be_built_in_points_mode(qtbot):
+    window = MainWindow(render_mode=RenderMode.POINTS)
+    qtbot.addWidget(window)
+
+    assert window._current_render_mode is RenderMode.POINTS
+    assert window._render_mode_selector.current_render_mode() is RenderMode.POINTS
+
+
+def test_main_window_starts_in_polygons_by_default(qtbot):
+    window = MainWindow()
+    qtbot.addWidget(window)
+
+    assert window._current_render_mode is RenderMode.POLYGONS
+    assert window._render_mode_selector.current_render_mode() is RenderMode.POLYGONS
+
+
+def _count_polygon_work(monkeypatch) -> dict[str, int]:
+    """Count polygon geodataframe builds and POLYGONS-mode extent calls made by
+    the window. MainWindow calls full_extent(dataset, projection) without a mode
+    for polygons, so a missing mode counts as POLYGONS."""
+    import uxview.main_window as main_window_module
+
+    counts = {"geodataframe": 0, "polygon_extent": 0}
+    real_build = main_window_module.build_geodataframe
+    real_extent = main_window_module.full_extent
+
+    def counting_build(*args, **kwargs):
+        counts["geodataframe"] += 1
+        return real_build(*args, **kwargs)
+
+    def counting_extent(dataset, projection, render_mode=RenderMode.POLYGONS, *args, **kw):
+        if render_mode is RenderMode.POLYGONS:
+            counts["polygon_extent"] += 1
+        return real_extent(dataset, projection, render_mode, *args, **kw)
+
+    monkeypatch.setattr(main_window_module, "build_geodataframe", counting_build)
+    monkeypatch.setattr(main_window_module, "full_extent", counting_extent)
+    return counts
+
+
+def test_starting_in_points_draws_points_first_with_no_polygon_work(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path
+):
+    counts = _count_polygon_work(monkeypatch)
+    window = MainWindow(render_mode=RenderMode.POINTS)
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    assert counts == {"geodataframe": 0, "polygon_extent": 0}
+    _assert_still_points(window)
+
+
+def test_started_in_points_can_switch_to_polygons(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    window = MainWindow(render_mode=RenderMode.POINTS)
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    window._render_mode_selector._combo.setCurrentText("Polygons")
+
+    assert "geometry" in window._current_frame.columns
+    assert "Render: Polygons" in window.statusBar().currentMessage()
+
+
+def test_explicit_or_default_polygons_start_draws_polygons(
+    qtbot, grid_path, multi_var_multi_time_data_path
+):
+    for window in (MainWindow(render_mode=RenderMode.POLYGONS), MainWindow()):
+        qtbot.addWidget(window)
+        window.show()
+        window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+        assert window._render_mode_selector.current_render_mode() is RenderMode.POLYGONS
+        assert "Render: Polygons" in window.statusBar().currentMessage()
+        assert "geometry" in window._current_frame.columns
+
+
+def test_points_start_with_no_files_draws_the_first_opened_dataset_as_points(
+    qtbot, monkeypatch, grid_path, multi_var_multi_time_data_path, invalid_dataset_path
+):
+    window = MainWindow(render_mode=RenderMode.POINTS)
+    qtbot.addWidget(window)
+    window.resize(200, 150)
+    window.show()
+
+    assert window._render_mode_selector.current_render_mode() is RenderMode.POINTS
+    assert window._current_frame is None
+
+    calls: list[tuple[str, str]] = []
+    _no_op_critical(monkeypatch, calls)
+    window.open_paths([invalid_dataset_path])
+    assert len(calls) == 1
+    assert window._render_mode_selector.current_render_mode() is RenderMode.POINTS
+
+    window.open_paths([grid_path, multi_var_multi_time_data_path])
+
+    _assert_still_points(window)

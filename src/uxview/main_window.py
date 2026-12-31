@@ -44,7 +44,9 @@ from uxview.widgets.variable_selector import VariableSelector
 class MainWindow(QMainWindow):
     """Top-level window; wires together dataset loading, selectors, and the plot view."""
 
-    def __init__(self) -> None:
+    def __init__(self, render_mode: RenderMode = DEFAULT_RENDER_MODE) -> None:
+        """`render_mode` is the mode the window starts in, e.g. from the `--render`
+        command-line option; the first dataset opened is drawn in it."""
         super().__init__()
         self.setWindowTitle("UXarray Viewer")
         self.resize(1000, 700)
@@ -54,7 +56,7 @@ class MainWindow(QMainWindow):
         self._current_time_step: TimeStep | None = None
         self._current_colormap: str = DEFAULT_COLORMAP
         self._current_projection: str = DEFAULT_PROJECTION
-        self._current_render_mode: RenderMode = DEFAULT_RENDER_MODE
+        self._current_render_mode: RenderMode = render_mode
         # Built on the main thread whenever dataset/variable/time-step/projection/
         # render mode changes, then reused across pan/zoom (see render/raster.py:
         # building either frame touches cartopy/PROJ, which is not safe off the
@@ -89,7 +91,7 @@ class MainWindow(QMainWindow):
         self._colormap_selector.selection_changed.connect(self._on_colormap_changed)
         self._projection_selector = ProjectionSelector(central)
         self._projection_selector.selection_changed.connect(self._on_projection_changed)
-        self._render_mode_selector = RenderModeSelector(central)
+        self._render_mode_selector = RenderModeSelector(central, initial=render_mode)
         self._render_mode_selector.selection_changed.connect(self._on_render_mode_changed)
         self._controls_layout.addWidget(self._variable_selector)
         self._controls_layout.addWidget(self._time_step_selector)

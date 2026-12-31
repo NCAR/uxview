@@ -20,8 +20,11 @@ env/
 # Claude Code local settings (per-machine tool permissions, not shared config)
 .claude/settings.local.json
 
-# OS cruft
+# OS and editor cruft
 .DS_Store
+Thumbs.db
+*.swp
+*.tmp
 
 # Spec Kit extension catalog download cache
 .specify/extensions/.cache/
